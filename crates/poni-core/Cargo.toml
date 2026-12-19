@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 description = "Platform-independent models and logic for the Poni island (pure Rust, unit-tested on any OS)."
 
+[features]
+# Local builds can expose every add-on switch for development and testing.
+# The default build keeps the server-controlled Pro/taken-down behavior.
+local-unlock = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

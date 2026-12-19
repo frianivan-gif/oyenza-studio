@@ -4525,7 +4525,11 @@ impl SelfTest {
             // The Downloads tab shows once the Downloader is on, not while
             // it's off, nor without Pro with its tools in place.
             let shown = pages::tabs(&app.st).contains(&PageKind::Downloads);
-            let want = !matches!(scene, Scene::AddonsDownloader | Scene::AddonsPro);
+            let want = if poni_core::addons::LOCAL_FEATURES_OPEN {
+                scene != Scene::AddonsDownloader
+            } else {
+                !matches!(scene, Scene::AddonsDownloader | Scene::AddonsPro)
+            };
             checks.push(check("downloads-tab", shown == want, format!("Downloads tab shown: {shown}, want {want}")));
         }
 

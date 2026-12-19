@@ -132,7 +132,7 @@ impl Shared {
 /// deleted (false). None leaves them as they are: a Pro add-on switched on
 /// for an account without Pro (as far as the island knows).
 fn wanted(addon: &Addon, on: bool, pro: bool) -> Option<bool> {
-    if on && addon.pro && !pro {
+    if on && addon.pro && !pro && !poni_core::addons::LOCAL_FEATURES_OPEN {
         None
     } else {
         Some(on)

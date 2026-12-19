@@ -1568,7 +1568,7 @@ impl App {
                 }
             },
         }
-        if self.settings_win.as_ref().is_some_and(|w| w.view.section == Section::Addons) {
+        if self.settings_win.as_ref().is_some_and(|w| w.view.section == Section::Addons) && pages::addons::pro_wanted(&self.st) {
             self.oyenza(OyenzaCmd::CheckPro);
         }
         self.paint_settings(deferred);
@@ -1596,7 +1596,7 @@ impl App {
                 return;
             }
             // Add-ons lists IELTS and Meeting notes by the account's Pro, as its tab does.
-            if after != before && after == Section::Addons {
+            if after != before && after == Section::Addons && pages::addons::pro_wanted(&self.st) {
                 self.oyenza(OyenzaCmd::CheckPro);
             }
             let ran = !self.st.cmds.is_empty();
@@ -2192,7 +2192,7 @@ impl App {
     /// its page on screen leaves for Add-ons.
     fn pro_changed(&mut self) {
         let pro = self.st.studio_pro() == Some(true);
-        if !pro {
+        if !pro && !poni_core::addons::LOCAL_FEATURES_OPEN {
             self.downloads_off();
         }
         if let Some(s) = self.services.as_ref() {
@@ -4665,7 +4665,7 @@ impl App {
     /// Take notes: the microphone and the PC's sound start recording.
     fn notes_start(&mut self) {
         // Studio Pro only: the page shows its Pro card instead of the button.
-        if self.notes_rec.is_some() || self.st.notes.live() || self.notes_take.is_some() || self.st.studio_pro() == Some(false) {
+        if self.notes_rec.is_some() || self.st.notes.live() || self.notes_take.is_some() || (!poni_core::addons::LOCAL_FEATURES_OPEN && self.st.studio_pro() == Some(false)) {
             return;
         }
         // Whatever an earlier meeting left (the app closed on it) goes first.

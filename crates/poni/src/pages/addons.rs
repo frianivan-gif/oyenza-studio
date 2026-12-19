@@ -97,19 +97,22 @@ fn rows(st: &AppState) -> Vec<&'static Addon> {
 /// (`AppState::downloader_on`): the Downloader, whose tools download only
 /// for Pro.
 fn needs_pro(a: &Addon) -> bool {
-    a.id == addons::DOWNLOADER.id
+    a.id == addons::DOWNLOADER.id && !addons::LOCAL_FEATURES_OPEN
 }
 
 /// A Pro add-on this account can't switch on: its row opens what it does
 /// ([`draw_about`]). One left on from before Pro ended still switches off.
 fn locked(st: &AppState, a: &Addon) -> bool {
-    a.pro && st.studio_pro() != Some(true) && !status(st, a).is_on()
+    a.pro && !addons::LOCAL_FEATURES_OPEN && st.studio_pro() != Some(true) && !status(st, a).is_on()
 }
 
 /// AI usage or the Downloader is switched on: the island asks the server
 /// about Pro as soon as it's signed in (at start, or just connected), so
 /// their tabs don't wait for this page to open.
 pub fn pro_wanted(st: &AppState) -> bool {
+    if addons::LOCAL_FEATURES_OPEN {
+        return false;
+    }
     st.settings.ai_usage_on(true) || (st.downloader_offered && st.settings.addon_on(addons::DOWNLOADER.id))
 }
 
@@ -293,8 +296,9 @@ fn addon_row(ui: &mut Ui, st: &AppState, r: Rect, i: usize, a: &Addon, card: Opt
     // The size, while there is a choice to make.
     let mut text_right = edge - 16.0;
     if status == Status::Off {
-        let size = if a.pro { "Pro".to_string() } else if a.downloads() { fmt_bytes(a.size()) } else { "Built in".to_string() };
-        let style = if a.pro { TextStyle::footnote().weight(Weight::Semibold).color(crate::oyen::ORANGE).right() } else { TextStyle::footnote().color(palette::TEXT_DIM).right() };
+        let pro_badge = a.pro && !addons::LOCAL_FEATURES_OPEN;
+        let size = if pro_badge { "Pro".to_string() } else if a.downloads() { fmt_bytes(a.size()) } else { "Built in".to_string() };
+        let style = if pro_badge { TextStyle::footnote().weight(Weight::Semibold).color(crate::oyen::ORANGE).right() } else { TextStyle::footnote().color(palette::TEXT_DIM).right() };
         let w = ui.c.measure(&size, &style, 200.0).0.ceil();
         ui.c.text(&size, Rect::new(edge - 10.0 - w, r.y, w, r.h), &style);
         text_right = edge - 10.0 - w - 16.0;

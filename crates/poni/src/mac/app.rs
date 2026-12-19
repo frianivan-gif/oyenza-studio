@@ -1173,7 +1173,7 @@ impl App {
             }
         }
         // Add-ons lists IELTS and Meeting notes by the account's Pro, as its tab does.
-        if self.settings_ui.as_ref().is_some_and(|s| s.view.section == Section::Addons) {
+        if self.settings_ui.as_ref().is_some_and(|s| s.view.section == Section::Addons) && pages::addons::pro_wanted(&self.st) {
             self.oyenza(OyenzaCmd::CheckPro);
         }
         self.pending.push(Deferred::ShowSettings);
@@ -3205,7 +3205,7 @@ impl App {
     fn set_pro_shown(&mut self, on: bool) {
         if on != self.pro_shown {
             self.pro_shown = on;
-            if let (true, Some(o)) = (on, &self.oyenza) {
+            if let (true, Some(o)) = (on && !poni_core::addons::LOCAL_FEATURES_OPEN, &self.oyenza) {
                 o.send(OyenzaCmd::CheckPro);
             }
         }
@@ -3390,7 +3390,7 @@ impl App {
     /// and its page on screen leaves for Add-ons (`tick`).
     fn pro_changed(&mut self) {
         let pro = self.st.studio_pro() == Some(true);
-        if !pro {
+        if !pro && !poni_core::addons::LOCAL_FEATURES_OPEN {
             self.downloads_off();
         }
         if let Some(a) = self.addons.as_ref() {

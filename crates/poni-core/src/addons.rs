@@ -81,6 +81,11 @@ pub struct Addon {
     pub pro: bool,
 }
 
+/// Local development builds may expose Pro and temporarily hidden add-ons so
+/// their UI and local code can be exercised. The server can still reject a
+/// request that requires an account entitlement.
+pub const LOCAL_FEATURES_OPEN: bool = cfg!(feature = "local-unlock");
+
 impl Addon {
     /// Every file together, in bytes.
     pub fn size(&self) -> u64 {
@@ -396,7 +401,7 @@ pub const TAKEN_DOWN: [&Addon; 1] = [&IELTS];
 
 /// Whether the add-on `id` is taken down for now ([`TAKEN_DOWN`]).
 pub fn taken_down(id: &str) -> bool {
-    TAKEN_DOWN.iter().any(|a| a.id == id)
+    !LOCAL_FEATURES_OPEN && TAKEN_DOWN.iter().any(|a| a.id == id)
 }
 
 /// Whether Japanese readings switch themselves on for a song whose kanji went

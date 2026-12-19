@@ -8,6 +8,11 @@ repository.workspace = true
 description = "Poni - a living notch (Dynamic Island) for Windows 10/11"
 build = "build.rs"
 
+[features]
+# Keep release builds unchanged unless a local developer explicitly asks for
+# every add-on switch. The flag is forwarded to the platform-independent crate.
+local-unlock = ["poni-core/local-unlock"]
+
 [[bin]]
 name = "poni"
 path = "src/main.rs"

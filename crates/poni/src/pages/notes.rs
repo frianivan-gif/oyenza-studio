@@ -86,7 +86,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
     // Without Pro nothing records (a meeting under way, or kept, still finishes:
     // the server says if it can't write it up).
-    if st.studio_pro() == Some(false) && st.notes.phase == Phase::Idle && !st.ui.notes_kept {
+    if !poni_core::addons::LOCAL_FEATURES_OPEN && st.studio_pro() == Some(false) && st.notes.phase == Phase::Idle && !st.ui.notes_kept {
         draw_pro(ui, st, Rect::new(area.x, area.y, area.w, HEIGHT));
         return;
     }

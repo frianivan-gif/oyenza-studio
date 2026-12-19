@@ -358,7 +358,8 @@ impl Settings {
     /// AI usage is on for an account with Studio Pro (`pro`): the AI tab shows
     /// and its readers may run. It comes on with Pro, until switched off.
     pub fn ai_usage_on(&self, pro: bool) -> bool {
-        pro && self.addons.get(crate::addons::AI_USAGE.id).copied().unwrap_or(true)
+        let allowed = pro || crate::addons::LOCAL_FEATURES_OPEN;
+        allowed && self.addons.get(crate::addons::AI_USAGE.id).copied().unwrap_or(pro)
     }
 
     /// Clamp values a user may have hand-edited into nonsense.
