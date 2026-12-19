@@ -396,8 +396,6 @@ pub struct App {
     ielts_held: bool,
     /// The Notes page's meeting while it is recorded (only then).
     notes_rec: Option<services::notes::Recording>,
-    /// Its live words (Studio Pro, the person's switch), only then.
-    notes_live: Option<services::notes_live::LiveWords>,
     /// The meeting's audio once stopped, kept until its notes are saved (or
     /// it is thrown away), for Try again.
     notes_take: Option<services::notes::Take>,
@@ -406,6 +404,8 @@ pub struct App {
     /// The self-test's own notes server and key, in place of api.oyenza.app
     /// and this PC's sign-in.
     pub(crate) notes_api: Option<(String, String)>,
+    /// A local Whisper add-on is downloading before the stopped recording can run.
+    notes_model_waiting: bool,
     /// The self-test runs (for the whole run: `selftest` itself is taken out
     /// while a step runs), and its IELTS turn is under way.
     in_selftest: bool,
@@ -685,10 +685,10 @@ impl App {
             ielts_shown: false,
             ielts_held: false,
             notes_rec: None,
-            notes_live: None,
             notes_take: None,
             notes_started: Default::default(),
             notes_api: None,
+            notes_model_waiting: false,
             in_selftest: selftest.is_some(),
             ielts_turn: false,
             glass_moving: false,
@@ -1597,7 +1597,8 @@ impl App {
                 self.close_settings_window();
                 return;
             }
-            // Add-ons lists IELTS and Meeting notes by the account's Pro, as its tab does.
+            // Add-ons only asks about account Pro for the remaining Pro rows;
+            // Meeting notes and its local transcription are free add-ons.
             if after != before && after == Section::Addons && pages::addons::pro_wanted(&self.st) {
                 self.oyenza(OyenzaCmd::CheckPro);
             }
@@ -2792,6 +2793,19 @@ impl App {
                         self.prayer_off();
                     }
                 }
+                if id == poni_core::addons::LOCAL_NOTES_AI.id {
+                    match status {
+                        AddonStatus::Ready if self.notes_model_waiting => {
+                            self.notes_model_waiting = false;
+                            self.notes_send();
+                        }
+                        AddonStatus::Failed | AddonStatus::Unpinned if self.notes_model_waiting => {
+                            self.notes_model_waiting = false;
+                            self.st.notes.failed(poni_core::notes::Problem::WhisperUnavailable);
+                        }
+                        _ => {}
+                    }
+                }
                 // Japanese readings arrived for the song that asked for them:
                 // read it again (its lyrics come from the cache).
                 if id == poni_core::addons::JAPANESE_READINGS.id && status == AddonStatus::Ready && self.st.lyrics.wants_ja_readings {
@@ -2914,7 +2928,7 @@ impl App {
                 self.oyenza(OyenzaCmd::RefreshHealth);
             } else if self.st.page == PageKind::Notifications {
                 self.notify_cmd(NotifyCmd::Check);
-            } else if matches!(self.st.page, PageKind::Notes | PageKind::Ielts | PageKind::Addons) {
+            } else if matches!(self.st.page, PageKind::Ielts | PageKind::Addons) {
                 self.oyenza(OyenzaCmd::CheckPro);
             }
         }
@@ -4684,9 +4698,6 @@ impl App {
         if let Some(r) = &self.notes_rec {
             (self.st.notes.mic, self.st.notes.pc) = r.levels();
         }
-        if let Some((state, words)) = self.notes_live.as_mut().and_then(|l| l.changed()) {
-            (self.st.notes.live, self.st.notes.words) = (Some(state), words);
-        }
     }
 
     /// A press on the Notes page.
@@ -4696,19 +4707,17 @@ impl App {
         match c {
             NotesCmd::Start => self.notes_start(),
             NotesCmd::Stop => self.notes_stop(),
-            NotesCmd::Retry => self.notes_send(None),
+            NotesCmd::Retry => self.notes_send(),
+            NotesCmd::ActivateChatGPT => self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex)),
             NotesCmd::Discard => {
                 self.notes_take = None;
+                self.notes_model_waiting = false;
                 self.st.ui.notes_kept = false;
                 services::notes::clear_audio(None);
                 self.st.notes.reset();
                 pinfo!("notes: the kept recording was thrown away");
             }
             NotesCmd::Done => self.st.notes.reset(),
-            NotesCmd::Live(on) => {
-                self.st.settings.notes_live = on;
-                self.save_settings();
-            }
             NotesCmd::Open => {
                 if let Some(last) = &self.st.notes.last {
                     crate::shell::open(&last.file);
@@ -4731,8 +4740,7 @@ impl App {
 
     /// Take notes: the microphone and the PC's sound start recording.
     fn notes_start(&mut self) {
-        // Studio Pro only: the page shows its Pro card instead of the button.
-        if self.notes_rec.is_some() || self.st.notes.live() || self.notes_take.is_some() || (!poni_core::addons::LOCAL_FEATURES_OPEN && self.st.studio_pro() == Some(false)) {
+        if self.notes_rec.is_some() || self.notes_take.is_some() {
             return;
         }
         // Whatever an earlier meeting left (the app closed on it) goes first.
@@ -4744,14 +4752,6 @@ impl App {
                 pinfo!("notes: listening (microphone {}, the PC's sound {})", if mic { "on" } else { "off" }, if pc { "on" } else { "off" });
                 self.notes_started = started;
                 self.st.notes.started(now, mic, pc);
-                // Live words, when the person turned them on: the server says whether they're offered.
-                if self.st.settings.notes_live {
-                    self.notes_live = services::notes_live::LiveWords::start(services::notes_live::Setup::new(self.notes_api.clone(), poni_core::notes::Lang::Auto));
-                    if let Some(l) = &self.notes_live {
-                        rec.feed(l.feed());
-                        self.st.notes.live = Some(Default::default());
-                    }
-                }
                 self.notes_rec = Some(rec);
             }
             Err(issue) => {
@@ -4766,13 +4766,11 @@ impl App {
     fn notes_stop(&mut self) {
         use poni_core::notes::{CaptureIssue, Problem};
         let Some(rec) = self.notes_rec.take() else { return };
-        // Thrown away below unless the meeting is handed over.
-        let live = self.notes_live.take();
         match rec.stop() {
             Ok(take) if take.secs >= 1.0 && !take.parts.is_empty() => {
                 self.notes_take = Some(take);
                 self.st.ui.notes_kept = true;
-                self.notes_send(live);
+                self.notes_send();
             }
             Ok(take) => {
                 let _ = std::fs::remove_dir_all(&take.dir);
@@ -4786,17 +4784,24 @@ impl App {
         }
     }
 
-    /// Hand the kept meeting over (again, for Try again: as audio), with its
-    /// live words when it had them.
-    fn notes_send(&mut self, live: Option<services::notes_live::LiveWords>) {
+    /// Transcribe the kept meeting locally and ask the signed-in Codex CLI for
+    /// the report. A self-test may still provide `notes_api`, which keeps its
+    /// private in-process server path intact.
+    fn notes_send(&mut self) {
         let Some(take) = self.notes_take.clone() else { return };
-        self.st.notes.stopped(take.parts.len() as u32, take.secs);
-        // Heard live: nothing to send but the words, so Oyen is writing already
-        // (if the words turn out not to be whole, the parts going up show instead).
-        if live.is_some() {
-            self.st.notes.reply(poni_core::notes::Reply::Writing, self.st.now);
+        if self.notes_api.is_none() && self.st.addon(poni_core::addons::LOCAL_NOTES_AI.id) != AddonStatus::Ready {
+            self.st.notes.stopped(take.parts.len() as u32, take.secs);
+            self.notes_model_waiting = true;
+            self.st.settings.set_addon(poni_core::addons::LOCAL_NOTES_AI.id, true);
+            self.st.addons.insert(poni_core::addons::LOCAL_NOTES_AI.id, AddonStatus::Checking);
+            self.save_settings();
+            if let Some(s) = self.services.as_ref() {
+                s.set_addon(poni_core::addons::LOCAL_NOTES_AI.id, true);
+            }
+            return;
         }
-        let job = services::notes::Job { take, started: self.notes_started, lang: poni_core::notes::Lang::Auto, api: self.notes_api.clone(), out: crate::paths::notes_dir(), live };
+        self.st.notes.stopped(take.parts.len() as u32, take.secs);
+        let job = services::notes::Job { take, started: self.notes_started, lang: poni_core::notes::Lang::Auto, api: self.notes_api.clone(), out: crate::paths::notes_dir(), live: None };
         services::notes::send(job, &self.sink);
     }
 
@@ -4817,6 +4822,7 @@ impl App {
         self.st.notes.reply(r, now);
         if saved {
             self.notes_take = None;
+            self.notes_model_waiting = false;
             self.st.ui.notes_kept = false;
             self.st.ui.notes_saved_at = now;
         }
@@ -4844,9 +4850,9 @@ impl App {
     /// The add-on switched off: a recording stops, its audio goes, and the
     /// page forgets the meeting.
     fn notes_off(&mut self) {
-        drop(self.notes_live.take());
         drop(self.notes_rec.take());
         self.notes_take = None;
+        self.notes_model_waiting = false;
         services::notes::clear_audio(None);
         self.st.notes = Default::default();
         self.st.ui.notes_kept = false;
@@ -4888,7 +4894,7 @@ impl App {
                 self.oyenza(OyenzaCmd::RefreshHealth);
             } else if p == PageKind::Notifications {
                 self.notify_cmd(NotifyCmd::Check);
-            } else if matches!(p, PageKind::Notes | PageKind::Ielts | PageKind::Addons) {
+            } else if matches!(p, PageKind::Ielts | PageKind::Addons) {
                 self.oyenza(OyenzaCmd::CheckPro);
             }
         }
@@ -5494,7 +5500,7 @@ impl App {
         self.notes_started = poni_core::datetime::LocalDateTime { year: 2026, month: 10, day: 29, hour: 14, minute: 5, second: 0 };
         self.notes_take = Some(take);
         self.st.ui.notes_kept = true;
-        self.notes_send(None);
+        self.notes_send();
     }
 
     pub fn selftest_notes_end(&mut self) {

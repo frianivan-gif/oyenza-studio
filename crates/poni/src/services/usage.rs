@@ -541,6 +541,11 @@ impl Worker {
     /// a terminal window, or the Claude app (`claude::sign_in_via`). The
     /// tab reads again as the person comes back to it.
     fn sign_in(&self, id: ProviderId) {
+        if id == ProviderId::Codex {
+            crate::pinfo!("usage: codex: sign in: codex login --device-auth");
+            run_codex_login();
+            return;
+        }
         use usage::claude::SignInVia;
         if id != ProviderId::Claude {
             return;
@@ -892,6 +897,14 @@ fn run_login(program: Option<PathBuf>) {
     crate::shell::run_in_console(program.as_deref().unwrap_or("claude".as_ref()), "auth login");
 }
 
+/// `codex login --device-auth` in a visible console. Codex's device flow is
+/// the local ChatGPT activation used by Meeting notes; it does not need an
+/// Oyenza account or an OpenAI API key.
+#[cfg(not(target_os = "macos"))]
+fn run_codex_login() {
+    crate::shell::run_in_console("codex".as_ref(), "login --device-auth");
+}
+
 /// `claude auth login` in Terminal, which runs a `.command` file it's handed:
 /// one in Studio's cache folder that only the person can read or run.
 /// Without a known `program`, their login shell finds `claude` (a Mac app
@@ -913,6 +926,23 @@ fn run_login(program: Option<PathBuf>) {
     match wrote {
         Ok(()) => crate::services::open(&path.to_string_lossy()),
         Err(e) => crate::pwarn!("usage: claude: sign-in script not written ({e})"),
+    }
+}
+
+/// The same Codex device flow, handed to Terminal on macOS so the person can
+/// finish the browser step in a visible window.
+#[cfg(target_os = "macos")]
+fn run_codex_login() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = crate::paths::cache_dir();
+    let path = dir.join("ChatGPT sign-in.command");
+    let script = "#!/bin/sh\n# Oyenza Studio's Meeting notes: ChatGPT/Codex sign-in.\n\"${SHELL:-/bin/zsh}\" -lic 'codex login --device-auth' && echo && echo 'Signed in. Return to Meeting notes and choose Create report.'\n";
+    let _ = std::fs::remove_file(&path);
+    let wrote = std::fs::create_dir_all(&dir).and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)).and_then(|mut f| f.write_all(script.as_bytes()));
+    match wrote {
+        Ok(()) => crate::services::open(&path.to_string_lossy()),
+        Err(e) => crate::pwarn!("usage: codex: sign-in script not written ({e})"),
     }
 }
 

@@ -89,6 +89,7 @@ pub enum CalendarProvider {
 pub enum CalendarCmd {
     Connect(CalendarProvider),
     Disconnect(CalendarProvider),
+    Cancel,
     Refresh,
 }
 
@@ -182,9 +183,8 @@ pub enum NotesCmd {
     Copy,
     /// Back to Take notes.
     Done,
-    /// The Live words switch: words on the page while people talk (the
-    /// meeting's sound goes to Soniox during it), from the next meeting.
-    Live(bool),
+    /// Open Codex's own ChatGPT sign-in flow in a visible console.
+    ActivateChatGPT,
 }
 
 #[derive(Clone, Debug, PartialEq)]

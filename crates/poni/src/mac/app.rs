@@ -523,13 +523,13 @@ pub struct App {
     ielts_held: bool,
     /// The Notes page's meeting while it is recorded (only then).
     notes_rec: Option<services::notes::Recording>,
-    /// Its live words (Studio Pro, the person's switch), only then.
-    notes_live: Option<services::notes_live::LiveWords>,
     /// The meeting's audio once stopped, kept until its notes are saved (or
     /// it is thrown away), for Try again.
     notes_take: Option<services::notes::Take>,
     /// When the meeting being taken down began (local time, for its notes).
     notes_started: poni_core::datetime::LocalDateTime,
+    /// A local Whisper add-on is downloading before the stopped recording can run.
+    notes_model_waiting: bool,
     /// The Stocks page's prices: started the first time the page opens.
     stocks: Option<services::stocks::StocksService>,
     /// The Stocks page was on screen at the last look (`set_stocks_watch`).
@@ -694,9 +694,9 @@ impl App {
             ielts_shown: false,
             ielts_held: false,
             notes_rec: None,
-            notes_live: None,
             notes_take: None,
             notes_started: Default::default(),
+            notes_model_waiting: false,
             stocks: None,
             stocks_open: false,
             usage: None,
@@ -1172,7 +1172,8 @@ impl App {
                 pinfo!("settings window: open");
             }
         }
-        // Add-ons lists IELTS and Meeting notes by the account's Pro, as its tab does.
+        // Add-ons only asks about account Pro for the remaining Pro rows;
+        // Meeting notes and its local transcription are free add-ons.
         if self.settings_ui.as_ref().is_some_and(|s| s.view.section == Section::Addons) && pages::addons::pro_wanted(&self.st) {
             self.oyenza(OyenzaCmd::CheckPro);
         }
@@ -1907,6 +1908,19 @@ impl App {
                     pinfo!("lyrics: Japanese readings are on this Mac; reading the song again");
                     l.request(m);
                 }
+            }
+        }
+        if id == poni_core::addons::LOCAL_NOTES_AI.id {
+            match status {
+                AddonStatus::Ready if self.notes_model_waiting => {
+                    self.notes_model_waiting = false;
+                    self.notes_send();
+                }
+                AddonStatus::Failed | AddonStatus::Unpinned if self.notes_model_waiting => {
+                    self.notes_model_waiting = false;
+                    self.st.notes.failed(poni_core::notes::Problem::WhisperUnavailable);
+                }
+                _ => {}
             }
         }
         // Switched off and its files deleted: with no add-on on, the
@@ -3739,7 +3753,7 @@ impl App {
         self.set_oyenza_watch(self.mode == Mode::Expanded(PageKind::Oyenza));
         self.set_today_watch(self.mode == Mode::Expanded(PageKind::Today));
         self.set_health_shown(self.mode == Mode::Expanded(PageKind::Health));
-        self.set_pro_shown(matches!(self.mode, Mode::Expanded(PageKind::Ielts | PageKind::Notes | PageKind::Addons)));
+        self.set_pro_shown(matches!(self.mode, Mode::Expanded(PageKind::Ielts | PageKind::Addons)));
         self.set_stocks_watch();
         self.set_usage_watch();
         // The Pill theme floats the island below the top edge (below the menu

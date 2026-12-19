@@ -21,7 +21,7 @@
 //! A Studio Pro add-on's row says Pro where its size was, for everyone, so
 //! people know what Pro brings before they buy it. Without Pro its switch
 //! gives way to a +, and a click opens what it does ([`locked`], [`draw_about`]).
-//! AI usage and the Downloader are free; Meeting notes and IELTS remain Pro.
+//! AI usage, Meeting notes and the Downloader are free; IELTS remains Pro.
 //!
 //! Pro is never bought here. What a Pro add-on does has "Have a voucher?",
 //! which opens the account's page in the browser (`oyenza::ACCOUNT_PAGE`:
@@ -143,7 +143,7 @@ fn icon(a: &Addon) -> Icon {
         "recorder" => Icon::Recorder,
         "downloader" => Icon::Download,
         "ielts" => Icon::Mic,
-        "notes" => Icon::Notes,
+        "notes" | "notesai" => Icon::Notes,
         "ai" => Icon::Ai,
         _ => Icon::Addons,
     }
@@ -153,7 +153,7 @@ fn icon(a: &Addon) -> Icon {
 fn about(a: &Addon) -> &'static str {
     match a.id {
         "ai" => "Each AI service on this computer gets a card: your plan, each limit with when it resets, and what's left. Codex, Claude Code, Cursor, Gemini CLI, GitHub Copilot and more. Sign-ins stay here, and nothing about your usage goes to Oyenza.",
-        "notes" => "One click and Oyen listens to your call in Meet, Zoom, Teams or WhatsApp, with no bot joining, then writes up the summary, the decisions and who does what, with the whole transcript. The recording goes to Oyenza's server and is deleted once your notes are saved.",
+        "notes" | "notesai" => "One click records your call locally, transcribes it with Whisper on this computer, and asks the signed-in ChatGPT/Codex CLI for the summary, decisions and action items. Audio never goes to Oyenza.",
         "ielts" => "Oyen asks IELTS Speaking questions out loud, listens to your answers and gives you a band. Your answers go to Oyenza's server to be scored and are deleted once that's done. IELTS® is a trademark of the IELTS partners. Not official IELTS material, not endorsed by them.",
         "downloader" => "Paste a link, pick Video or Sound, and watch it come in to Downloads and the Shelf. Only what you have the right to keep.",
         _ => a.blurb,
@@ -372,7 +372,7 @@ mod tests {
             }
             assert!(listed(&st, MEETING_NOTES.id));
             assert_eq!(status(&st, &MEETING_NOTES), Status::Off);
-            assert!(locked(&st, &MEETING_NOTES), "Meeting notes remains Pro ({pro:?})");
+            assert!(!locked(&st, &MEETING_NOTES), "Meeting notes is local and free ({pro:?})");
             // IELTS is taken down for now: no row, signed in or not.
             assert!(!listed(&st, IELTS.id), "IELTS has no row ({pro:?})");
         }
@@ -411,6 +411,6 @@ mod tests {
         st.downloader_offered = true;
         assert!(!pro_wanted(&st), "AI and Downloader don't need Pro");
         st.settings.set_addon(MEETING_NOTES.id, true);
-        assert!(pro_wanted(&st), "Meeting notes still needs Pro");
+        assert!(!pro_wanted(&st), "Meeting notes is local and needs no Pro answer");
     }
 }

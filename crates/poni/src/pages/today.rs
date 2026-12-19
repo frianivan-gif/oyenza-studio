@@ -221,7 +221,7 @@ fn draw_ask(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f32)>, 
     let failure = st.calendar.google.error.as_deref().or(st.calendar.outlook.error.as_deref());
     let (title, body) = match ask {
         Ask::SignIn => ("Connect your calendars", "Sync Google Calendar, Gmail flights, and Outlook directly to Today."),
-        Ask::Code => ("Finish connecting", "Approve the sign-in in your browser, then your days show here."),
+        Ask::Code => ("Finish connecting", "Approve the sign-in in your browser. If Google blocks this app, cancel here and add yourself as a test user."),
         Ask::Waiting => ("Getting your calendarsâ€¦", "From Google Calendar, Gmail, and Outlook."),
         Ask::Failed => ("Couldn’t get your calendars", failure.unwrap_or("Check the connection, then try again.")),
         Ask::NoApps => ("Connect your calendars", "Choose Google or Outlook to start."),
@@ -245,7 +245,12 @@ fn draw_ask(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f32)>, 
     y += body_h + 10.0;
     let by = (inner.bottom() - PILL_SMALL).max(y);
     let connect = matches!(ask, Ask::SignIn | Ask::NoApps) || (matches!(ask, Ask::Failed) && !st.calendar.any_connected());
-    if connect {
+    if matches!(ask, Ask::Code) {
+        let w = ui.pill_width("Cancel", false, true).min(inner.w);
+        if ui.pill(wid("today.calendar.cancel"), Rect::new(inner.x, by, w, PILL_SMALL), "Cancel", None, PillStyle::Utility).clicked {
+            st.cmd(Command::Calendar(CalendarCmd::Cancel));
+        }
+    } else if connect {
         let gap = 6.0;
         let bw = ((inner.w - gap) / 2.0).max(1.0);
         let google = Rect::new(inner.x, by, bw, PILL_SMALL);

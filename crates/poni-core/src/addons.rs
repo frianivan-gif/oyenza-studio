@@ -363,24 +363,65 @@ pub const IELTS: Addon = Addon {
 
 /// Meeting notes: the Notes page (`crate::notes`). One click and Oyen listens
 /// to the microphone and the computer's own sound (a call in Meet, Zoom,
-/// Teams; on a Mac through a Core Audio tap, macOS 14.2 and later), then the
-/// Oyenza account writes the notes. Its code is in the
-/// app, so there is nothing to download. Off, there is no Notes tab and
-/// nothing of it runs: no recording, no calls. Part of Studio Pro: the page
-/// records only for an account the server says has Pro, and the server
-/// writes notes only for one.
+/// Teams; on a Mac through a Core Audio tap, macOS 14.2 and later), then local
+/// Whisper and the signed-in Codex CLI write the notes. Its recording code is
+/// in the app; no audio is uploaded to Oyenza. Off, there is no Notes tab and
+/// nothing of it runs: no recording, no local transcription.
 pub const MEETING_NOTES: Addon = Addon {
     id: "notes",
     title: "Meeting notes",
-    blurb: "One click and Oyen listens to your meeting, Meet, Zoom or Teams, and writes the notes.",
+    blurb: "Record a meeting locally, transcribe it, and turn it into notes with ChatGPT.",
     mac_blurb: None,
     tag: "",
     files: &[],
-    pro: true,
+    pro: false,
+};
+
+/// Local meeting-notes data: a multilingual quantized Whisper model and, on
+/// Windows, the small whisper.cpp runtime. The model is fetched only when a
+/// person first finishes a recording; it never becomes part of `poni.exe`.
+/// macOS uses `PONI_WHISPER_CLI` or a `whisper-cli` already on PATH because the
+/// upstream Windows release does not ship a Mac command-line binary.
+const LOCAL_NOTES_MODEL: AddonFile = AddonFile {
+    name: "ggml-small-q5_1.bin",
+    size: 190_085_487,
+    sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    url: Some("https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/ggml-small-q5_1.bin?download=true"),
+};
+
+const LOCAL_NOTES_RUNTIME: AddonFile = AddonFile {
+    name: "whisper-runtime.zip",
+    size: 9_168_428,
+    sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+    url: Some("https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"),
+};
+
+/// Files for the local transcription add-on. Windows gets the pinned runtime;
+/// Mac gets only the model and uses an existing `whisper-cli` installation.
+pub const LOCAL_NOTES_AI: Addon = if cfg!(target_os = "windows") {
+    Addon {
+        id: "notesai",
+        title: "Local transcription",
+        blurb: "Download the local speech model for Meeting notes (about 199 MB).",
+        mac_blurb: Some("Download the local speech model for Meeting notes (about 190 MB)."),
+        tag: "local-notes-ai-1",
+        files: &[LOCAL_NOTES_RUNTIME, LOCAL_NOTES_MODEL],
+        pro: false,
+    }
+} else {
+    Addon {
+        id: "notesai",
+        title: "Local transcription",
+        blurb: "Download the local speech model for Meeting notes (about 190 MB).",
+        mac_blurb: Some("Download the local speech model for Meeting notes (about 190 MB)."),
+        tag: "local-notes-ai-1",
+        files: &[LOCAL_NOTES_MODEL],
+        pro: false,
+    }
 };
 
 /// Every add-on, in the order the Add-ons page lists them.
-pub const ALL: [&Addon; 12] = [&PRAYER_TIMES, &JAPANESE_READINGS, &SCRIPT_READER, &SYSTEM, &HEALTH, &STOCKS, &CAFFEINE, &SCREEN_RECORDER, &AI_USAGE, &MEETING_NOTES, &IELTS, &DOWNLOADER];
+pub const ALL: [&Addon; 13] = [&PRAYER_TIMES, &JAPANESE_READINGS, &SCRIPT_READER, &SYSTEM, &HEALTH, &STOCKS, &CAFFEINE, &SCREEN_RECORDER, &AI_USAGE, &MEETING_NOTES, &LOCAL_NOTES_AI, &IELTS, &DOWNLOADER];
 
 /// Add-ons taken down for now. Their code stays in the app, asleep: one
 /// isn't on the Add-ons page and never counts as switched on
@@ -506,9 +547,9 @@ mod tests {
     }
 
     #[test]
-    fn pro_is_meeting_notes_and_ielts_only() {
+    fn only_ielts_is_a_pro_add_on() {
         let pro: Vec<&str> = ALL.iter().filter(|a| a.pro).map(|a| a.id).collect();
-        assert_eq!(pro, vec!["notes", "ielts"]);
+        assert_eq!(pro, vec!["ielts"]);
     }
 
     #[test]
@@ -647,7 +688,7 @@ mod tests {
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
         // The Add-ons page's stable order.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["sholat", "ja", "script", "system", "health", "stocks", "caffeine", "recorder", "ai", "notes", "ielts", "downloader"]);
+        assert_eq!(ids, ["sholat", "ja", "script", "system", "health", "stocks", "caffeine", "recorder", "ai", "notes", "notesai", "ielts", "downloader"]);
         for (i, a) in ALL.iter().enumerate() {
             // The key in settings.json and the folder's name.
             assert!(!a.id.is_empty() && a.id.bytes().all(|b| b.is_ascii_lowercase()), "{}", a.id);

@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
@@ -30,10 +31,9 @@ const FAILURE_GAP: Duration = Duration::from_secs(60);
 const MAX_GMAIL_MESSAGES: u64 = 50;
 
 /// Public OAuth identifiers are not secrets and are intentionally compiled
-/// into the desktop app. Replace these placeholders with the registered IDs
-/// before enabling end-to-end sign-in.
-pub const GOOGLE_CLIENT_ID: &str = "REPLACE_WITH_GOOGLE_CLIENT_ID";
-pub const MICROSOFT_CLIENT_ID: &str = "REPLACE_WITH_MICROSOFT_CLIENT_ID";
+/// into the desktop app.
+pub const GOOGLE_CLIENT_ID: &str = "90102326478-1gb0nkqr3brdgnb9pb8qeeloq07qhav9.apps.googleusercontent.com";
+pub const MICROSOFT_CLIENT_ID: &str = "a7ca793e-420d-4339-acdd-7d448c458c59";
 
 const GOOGLE_AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
@@ -57,7 +57,7 @@ pub struct CalendarService {
 
 impl CalendarService {
     pub fn start(sink: EventSink) -> io::Result<Self> {
-        let shared = Arc::new(Shared { q: Mutex::new(Queue::default()), cv: Condvar::new() });
+        let shared = Arc::new(Shared { q: Mutex::new(Queue::default()), cv: Condvar::new(), cancel: Arc::new(AtomicBool::new(false)) });
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("poni-calendar".into())
@@ -67,11 +67,19 @@ impl CalendarService {
     }
 
     pub fn send(&self, cmd: CalendarCmd) {
+        match cmd {
+            CalendarCmd::Connect(_) => self.shared.cancel.store(false, Ordering::Release),
+            CalendarCmd::Cancel => self.shared.cancel.store(true, Ordering::Release),
+            _ => {}
+        }
         self.shared.lock().cmds.push_back(cmd);
         self.shared.cv.notify_all();
     }
 
     pub fn set_activity(&self, activity: Activity) {
+        if !activity.open || !activity.in_use {
+            self.shared.cancel.store(true, Ordering::Release);
+        }
         let mut q = self.shared.lock();
         if q.activity != activity {
             q.activity = activity;
@@ -83,6 +91,7 @@ impl CalendarService {
 
 impl Drop for CalendarService {
     fn drop(&mut self) {
+        self.shared.cancel.store(true, Ordering::Release);
         self.shared.lock().shutdown = true;
         self.shared.cv.notify_all();
     }
@@ -98,6 +107,7 @@ struct Queue {
 struct Shared {
     q: Mutex<Queue>,
     cv: Condvar,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -132,12 +142,13 @@ struct Worker {
     next_fetch: Instant,
     last_fetch: Option<Instant>,
     was_eligible: bool,
+    cancel: Arc<AtomicBool>,
 }
 
 fn worker_main(shared: Arc<Shared>, sink: EventSink) {
     let _com = MtaGuard::new();
     let now = Instant::now();
-    let mut worker = Worker { sink, client: None, google: None, outlook: None, next_fetch: now, last_fetch: None, was_eligible: false };
+    let mut worker = Worker { sink, client: None, google: None, outlook: None, next_fetch: now, last_fetch: None, was_eligible: false, cancel: shared.cancel.clone() };
     worker.restore();
     loop {
         let (cmds, activity) = {
@@ -205,6 +216,7 @@ impl Worker {
         match cmd {
             CalendarCmd::Connect(provider) => self.connect(provider),
             CalendarCmd::Disconnect(provider) => self.disconnect(provider),
+            CalendarCmd::Cancel => self.cancel.store(true, Ordering::Release),
             CalendarCmd::Refresh => self.next_fetch = Instant::now(),
         }
     }
@@ -250,7 +262,7 @@ impl Worker {
         self.send(CalendarEvent::Connecting { provider });
         crate::shell::open(&url);
 
-        let callback = match wait_for_callback(&listener, &redirect, &state, AUTH_TIMEOUT) {
+        let callback = match wait_for_callback(&listener, &redirect, &state, AUTH_TIMEOUT, &self.cancel) {
             Ok(code) => code,
             Err(e) => {
                 self.send(CalendarEvent::AuthFailed { provider, detail: e });
@@ -926,12 +938,15 @@ fn random_bytes<const N: usize>() -> Option<[u8; N]> {
     status.is_ok().then_some(bytes)
 }
 
-fn wait_for_callback(listener: &TcpListener, redirect: &str, expected_state: &str, timeout: Duration) -> Result<String, String> {
+fn wait_for_callback(listener: &TcpListener, redirect: &str, expected_state: &str, timeout: Duration, cancel: &AtomicBool) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let _ = redirect;
     let path = "/oauth/callback";
     let until = Instant::now() + timeout;
     loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err("sign-in cancelled".into());
+        }
         match listener.accept() {
             Ok((mut stream, _)) => return handle_callback(&mut stream, path, expected_state),
             Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),

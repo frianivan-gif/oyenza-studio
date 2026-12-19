@@ -16,12 +16,12 @@
 //!
 //! Its thread, `poni-notes`, exists only while recording, waking every 40 ms
 //! (a 500 ms device buffer leaves room for a late wake-up). After Stop, a
-//! second thread, `poni-notes-send`, exists only while a meeting is handed
-//! over: it sends the parts, says it's over, asks every few seconds until
-//! the notes are written (`poni_core::notes::POLL_S`), saves them as
-//! Markdown in `Documents\Oyenza Studio\Notes` and deletes the audio. The
-//! calls carry the PC's Oyenza key, read from its sealed file on that thread
-//! only, never the UI's or the log.
+//! second thread, `poni-notes-send`, exists only while local Whisper and the
+//! signed-in Codex CLI work: it caches the transcript beside the audio, saves
+//! Markdown in `Documents\Oyenza Studio\Notes` and deletes the audio after a
+//! successful report. The old in-process-server path remains only for the
+//! self-test, where `Job::api` is explicitly supplied; production jobs have
+//! no Oyenza key and no HTTP client.
 
 use crate::events::{AppEvent, EventSink};
 #[cfg(target_os = "macos")]
@@ -37,7 +37,11 @@ use poni_core::ielts::WavWriter;
 use poni_core::notes::{self, CaptureIssue, Lang, Mixer, Problem, Reply, Saved, View, PART_SECS, RATE};
 use poni_core::notes_live::{self, Heard};
 use poni_core::oyenza;
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command as ProcessCommand, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
@@ -64,6 +68,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const PART_TIMEOUT: Duration = Duration::from_secs(180);
 /// Tries for each call before the meeting counts as not sent.
 const TRIES: u32 = 3;
+const TRANSCRIPT_FILE: &str = "transcript.json";
+const CODEX_MODEL: &str = "gpt-5.6-luna";
+const WHISPER_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+const CODEX_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 struct Shared {
     stop: AtomicBool,
@@ -439,13 +447,13 @@ pub struct Job {
     pub take: Take,
     pub started: LocalDateTime,
     pub lang: Lang,
-    /// The self-test's own server and key, in place of api.oyenza.app and
-    /// this PC's sign-in.
+    /// Only the self-test's own in-process server and key. Production leaves
+    /// this `None`, which selects the local Whisper/Codex pipeline.
     pub api: Option<(String, String)>,
-    /// Where the notes go.
+    /// Where the local or self-test notes go.
     pub out: PathBuf,
-    /// The meeting's live words, when they were on: its words go up
-    /// instead of the audio when they are whole.
+    /// Legacy self-test live words. Production leaves this `None`; no audio or
+    /// live words are sent anywhere by local meeting notes.
     pub live: Option<crate::services::notes_live::LiveWords>,
 }
 
@@ -462,20 +470,369 @@ pub(crate) fn oyenza_key(api: &Option<(String, String)>) -> Option<String> {
 pub fn send(mut job: Job, sink: &EventSink) {
     let sink = sink.clone();
     let spawned = std::thread::Builder::new().name("poni-notes-send".into()).spawn(move || {
-        let _com = MtaGuard::new();
-        // The live words' last ones first (up to a few seconds).
-        let heard = job.live.take().and_then(|l| l.finish());
-        let reply = match Client::uncached(USER_AGENT) {
-            Ok(client) => Sender { client, job: &job, sink: &sink }.run(heard),
-            Err(e) => {
-                crate::pwarn!("notes: no HTTP client ({e})");
-                Reply::Failed(Problem::Offline)
+        let reply = if job.api.is_none() {
+            local_run(&job, &sink)
+        } else {
+            let _com = MtaGuard::new();
+            // The live words' last ones first (up to a few seconds).
+            let heard = job.live.take().and_then(|l| l.finish());
+            match Client::uncached(USER_AGENT) {
+                Ok(client) => Sender { client, job: &job, sink: &sink }.run(heard),
+                Err(e) => {
+                    crate::pwarn!("notes: no HTTP client ({e})");
+                    Reply::Failed(Problem::Offline)
+                }
             }
         };
         sink.send(AppEvent::Notes(Box::new(reply)));
     });
     if spawned.is_err() {
         crate::pwarn!("notes: no thread to send the meeting");
+    }
+}
+
+/// The local path deliberately has no HTTP client and no Oyenza key. The
+/// recording is transcribed first and cached beside the WAV parts, so a
+/// missing ChatGPT login never makes the person record the meeting again.
+fn local_run(job: &Job, sink: &EventSink) -> Reply {
+    let started = Instant::now();
+    let transcript = match load_transcript(&job.take.dir) {
+        Some(lines) => lines,
+        None => match transcribe(job, sink) {
+            Ok(lines) => lines,
+            Err(problem) => return Reply::Failed(problem),
+        },
+    };
+    if transcript.is_empty() {
+        return Reply::Failed(Problem::NothingHeard);
+    }
+    if !codex_ready() {
+        crate::pinfo!("notes: local transcript kept; Codex is not signed in");
+        return Reply::Failed(Problem::ChatGptSignedOut);
+    }
+    sink.send(AppEvent::Notes(Box::new(Reply::Writing)));
+    let notes = match write_report(job, &transcript) {
+        Ok(notes) => notes,
+        Err(problem) => {
+            crate::pwarn!("notes: local report failed after {:.0} s", started.elapsed().as_secs_f64());
+            return Reply::Failed(problem);
+        }
+    };
+    match save_notes(&job.out, job.started, notes, job.take.secs) {
+        Ok(saved) => {
+            crate::pinfo!("notes: saved local report \"{}\" ({} lines of transcript)", saved.notes.title, saved.notes.transcript.len());
+            let _ = fs::remove_dir_all(&job.take.dir);
+            Reply::Saved(Box::new(saved))
+        }
+        Err(problem) => Reply::Failed(problem),
+    }
+}
+
+fn load_transcript(dir: &Path) -> Option<Vec<poni_core::notes::Line>> {
+    let body = fs::read_to_string(dir.join(TRANSCRIPT_FILE)).ok()?;
+    let value: Value = serde_json::from_str(&body).ok()?;
+    let lines = value.as_array()?.iter().filter_map(line_from_value).collect::<Vec<_>>();
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn save_transcript(dir: &Path, lines: &[poni_core::notes::Line]) -> Result<(), Problem> {
+    let value = lines.iter().map(|l| serde_json::json!({ "t": l.t, "who": l.who, "text": l.text })).collect::<Vec<_>>();
+    let temp = dir.join(format!("{TRANSCRIPT_FILE}.part"));
+    let target = dir.join(TRANSCRIPT_FILE);
+    fs::write(&temp, serde_json::to_vec(&value).map_err(|_| Problem::WhisperFailed)?).map_err(|_| Problem::WhisperFailed)?;
+    let _ = fs::remove_file(&target);
+    fs::rename(&temp, target).map_err(|_| Problem::WhisperFailed)
+}
+
+fn line_from_value(value: &Value) -> Option<poni_core::notes::Line> {
+    let text = clean_text(value["text"].as_str()?);
+    (!text.is_empty()).then(|| poni_core::notes::Line {
+        t: value["t"].as_f64().filter(|t| t.is_finite()).unwrap_or(0.0).max(0.0),
+        who: clean_text(value["who"].as_str().unwrap_or("Speaker")),
+        text,
+    })
+}
+
+fn clean_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn transcribe(job: &Job, sink: &EventSink) -> Result<Vec<poni_core::notes::Line>, Problem> {
+    let cli = whisper_cli().ok_or(Problem::WhisperUnavailable)?;
+    let model = whisper_model().ok_or(Problem::WhisperUnavailable)?;
+    let parts = job.take.parts.len() as u32;
+    let mut lines = Vec::new();
+    let mut part_offset = 0.0;
+    for (index, part) in job.take.parts.iter().enumerate() {
+        let output_base = part.with_extension("whisper");
+        // whisper-cli treats `-of` as a prefix and appends `.json`; keep the
+        // intermediate name separate from the WAV and look for `*.whisper.json`.
+        let output_json = part.with_extension("whisper.json");
+        let _ = fs::remove_file(&output_json);
+        let mut command = ProcessCommand::new(&cli);
+        command
+            .arg("-m")
+            .arg(&model)
+            .arg("-f")
+            .arg(part)
+            .arg("-l")
+            .arg("auto")
+            .arg("-oj")
+            .arg("-of")
+            .arg(&output_base)
+            .arg("-np")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(parent) = cli.parent().filter(|p| !p.as_os_str().is_empty()) {
+            command.current_dir(parent);
+        }
+        let child = command.spawn().map_err(|e| {
+            crate::pwarn!("notes: whisper couldn't start ({e})");
+            Problem::WhisperUnavailable
+        })?;
+        let status = wait_process(child, WHISPER_TIMEOUT).map_err(|_| Problem::WhisperFailed)?;
+        if !status.success() {
+            crate::pwarn!("notes: whisper exited unsuccessfully on part {}", index + 1);
+            return Err(Problem::WhisperFailed);
+        }
+        let body = fs::read_to_string(&output_json).map_err(|_| Problem::WhisperFailed)?;
+        let value: Value = serde_json::from_str(&body).map_err(|_| Problem::WhisperFailed)?;
+        let segments = value["transcription"].as_array().or_else(|| value["segments"].as_array()).ok_or(Problem::WhisperFailed)?;
+        for segment in segments {
+            let text = clean_text(segment["text"].as_str().unwrap_or_default());
+            if text.is_empty() {
+                continue;
+            }
+            let t = segment_time(segment).unwrap_or(0.0).max(0.0);
+            lines.push(poni_core::notes::Line { t: part_offset + t, who: "Speaker".into(), text });
+        }
+        part_offset += wav_secs(part);
+        let _ = fs::remove_file(&output_json);
+        sink.send(AppEvent::Notes(Box::new(Reply::Sent { sent: index as u32 + 1, parts })));
+    }
+    if lines.is_empty() {
+        return Err(Problem::NothingHeard);
+    }
+    save_transcript(&job.take.dir, &lines)?;
+    Ok(lines)
+}
+
+fn segment_time(segment: &Value) -> Option<f64> {
+    segment["offsets"]["from"].as_f64().map(|ms| ms / 1000.0).or_else(|| segment["timestamps"]["from"].as_str().and_then(parse_timestamp))
+}
+
+fn parse_timestamp(value: &str) -> Option<f64> {
+    let mut parts = value.split(':');
+    let hours = parts.next()?.parse::<f64>().ok()?;
+    let minutes = parts.next()?.parse::<f64>().ok()?;
+    let seconds = parts.next()?.replace(',', ".").parse::<f64>().ok()?;
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+fn wav_secs(path: &Path) -> f64 {
+    fs::metadata(path).ok().map(|m| m.len().saturating_sub(44) as f64 / 2.0 / RATE as f64).unwrap_or(0.0)
+}
+
+fn whisper_model() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PONI_WHISPER_MODEL").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let path = crate::services::addons::file_path(&poni_core::addons::LOCAL_NOTES_AI, "ggml-small-q5_1.bin");
+    path.is_file().then_some(path)
+}
+
+fn whisper_cli() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PONI_WHISPER_CLI").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    if cfg!(windows) {
+        let zip = crate::services::addons::file_path(&poni_core::addons::LOCAL_NOTES_AI, "whisper-runtime.zip");
+        if let Some(parent) = zip.parent() {
+            let runtime = parent.join("whisper-runtime");
+            if let Some(path) = find_named(&runtime) {
+                return Some(path);
+            }
+            if zip.is_file() {
+                let _ = fs::create_dir_all(&runtime);
+                let status = ProcessCommand::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force"])
+                    .arg(&zip)
+                    .arg(&runtime)
+                    .status()
+                    .ok()?;
+                if status.success() {
+                    if let Some(path) = find_named(&runtime) {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    find_on_path()
+}
+
+fn find_named(root: &Path) -> Option<PathBuf> {
+    if !root.is_dir() {
+        return None;
+    }
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|n| n == "whisper-cli.exe" || n == "whisper-cli") {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn find_on_path() -> Option<PathBuf> {
+    let names = if cfg!(windows) { ["whisper-cli.exe", "whisper-cli"] } else { ["whisper-cli", "whisper-cli.exe"] };
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Whether Codex's ChatGPT login file contains an access token. The token is
+/// only checked and is never logged, passed to Whisper, or sent to Oyenza.
+pub fn codex_ready() -> bool {
+    codex_auth_path().and_then(|path| fs::read_to_string(path).ok()).and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v["tokens"]["access_token"].as_str().map(str::to_owned)).is_some_and(|token| !token.trim().is_empty())
+}
+
+fn codex_auth_path() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("CODEX_HOME").filter(|p| !p.as_os_str().is_empty()) {
+        return Some(PathBuf::from(home).join("auth.json"));
+    }
+    let home = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { std::env::var_os("HOME") }?;
+    Some(PathBuf::from(home).join(".codex").join("auth.json"))
+}
+
+fn codex_cli() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PONI_CODEX_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let path = if cfg!(windows) { ["codex.exe", "codex"] } else { ["codex", "codex.exe"] };
+    let search = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&search) {
+        for name in path {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn write_report(job: &Job, transcript: &[poni_core::notes::Line]) -> Result<poni_core::notes::Notes, Problem> {
+    let cli = codex_cli().ok_or(Problem::ChatGptFailed)?;
+    let work = job.take.dir.join("codex");
+    fs::create_dir_all(&work).map_err(|_| Problem::ChatGptFailed)?;
+    let schema_path = work.join("report.schema.json");
+    let report_path = work.join("report.json");
+    fs::write(&schema_path, serde_json::to_vec(&report_schema()).map_err(|_| Problem::ChatGptFailed)?).map_err(|_| Problem::ChatGptFailed)?;
+    let mut prompt = String::from("Create a factual meeting report from the transcript below. Return only JSON matching the supplied schema.\n\n");
+    prompt.push_str("Use the meeting's language. If the language is unclear, use Indonesian. Do not invent decisions, people, owners, dates, or deadlines; use empty arrays or strings when the transcript does not support them. Keep the title concise, summary useful, and action items concrete.\n\nTranscript:\n");
+    for line in transcript {
+        prompt.push_str(&format!("[{}] {}: {}\n", notes::fmt_length(line.t), line.who, line.text));
+    }
+    let mut command = ProcessCommand::new(cli);
+    command
+        .arg("exec")
+        .arg("--ephemeral")
+        .arg("--sandbox")
+        .arg("read-only")
+        .arg("--skip-git-repo-check")
+        .arg("--cd")
+        .arg(&work)
+        .arg("-m")
+        .arg(CODEX_MODEL)
+        .arg("-c")
+        .arg("model_reasoning_effort=\"max\"")
+        .arg("--output-schema")
+        .arg(&schema_path)
+        .arg("-o")
+        .arg(&report_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|_| Problem::ChatGptFailed)?;
+    if let Some(mut input) = child.stdin.take() {
+        if input.write_all(prompt.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Problem::ChatGptFailed);
+        }
+    }
+    let status = wait_process(child, CODEX_TIMEOUT).map_err(|_| Problem::ChatGptFailed)?;
+    if !status.success() {
+        return Err(Problem::ChatGptFailed);
+    }
+    let body = fs::read_to_string(&report_path).map_err(|_| Problem::ChatGptFailed)?;
+    let value = parse_object(&body).ok_or(Problem::ChatGptFailed)?;
+    Ok(report_notes(&value, transcript, job.take.secs, job.lang))
+}
+
+fn report_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "lang", "summary", "decisions", "actions", "topics"],
+        "properties": {
+            "title": { "type": "string" },
+            "lang": { "type": "string" },
+            "summary": { "type": "array", "items": { "type": "string" } },
+            "decisions": { "type": "array", "items": { "type": "string" } },
+            "actions": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["who", "what", "when"], "properties": { "who": { "type": "string" }, "what": { "type": "string" }, "when": { "type": "string" } } } },
+            "topics": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["title", "points"], "properties": { "title": { "type": "string" }, "points": { "type": "array", "items": { "type": "string" } } } } }
+        }
+    })
+}
+
+fn report_notes(value: &Value, transcript: &[poni_core::notes::Line], secs: f64, lang: Lang) -> poni_core::notes::Notes {
+    let title = clean_text(value["title"].as_str().unwrap_or_default());
+    let lang = clean_text(value["lang"].as_str().unwrap_or(match lang { Lang::Id => "Indonesian", Lang::En => "English", Lang::Auto => "Indonesian" }));
+    let strings = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(clean_text).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    let actions = value["actions"].as_array().map(|a| {
+        a.iter().map(|v| poni_core::notes::Action { who: clean_text(v["who"].as_str().unwrap_or_default()), what: clean_text(v["what"].as_str().unwrap_or_default()), when: clean_text(v["when"].as_str().unwrap_or_default()) }).filter(|a| !a.what.is_empty()).collect()
+    }).unwrap_or_default();
+    let topics = value["topics"].as_array().map(|a| {
+        a.iter().map(|v| poni_core::notes::Topic { title: clean_text(v["title"].as_str().unwrap_or_default()), points: strings(&v["points"]) }).filter(|t| !t.title.is_empty()).collect()
+    }).unwrap_or_default();
+    poni_core::notes::Notes { title: if title.is_empty() { "Meeting".into() } else { title }, lang, summary: strings(&value["summary"]), decisions: strings(&value["decisions"]), actions, topics, transcript: transcript.to_vec(), secs: secs.round().clamp(0.0, u32::MAX as f64) as u32 }
+}
+
+fn parse_object(body: &str) -> Option<Value> {
+    serde_json::from_str(body).ok().filter(Value::is_object).or_else(|| {
+        let start = body.find('{')?;
+        let end = body.rfind('}')?;
+        serde_json::from_str(&body[start..=end]).ok().filter(Value::is_object)
+    })
+}
+
+fn wait_process(mut child: Child, timeout: Duration) -> Result<ExitStatus, ()> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(200)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+            Err(_) => return Err(()),
+        }
     }
 }
 
@@ -639,27 +996,33 @@ impl Sender<'_> {
     }
 
     /// The notes as Markdown in the notes folder (a name already there gets " (2)").
-    fn save(&self, mut n: notes::Notes) -> Result<Saved, Problem> {
-        if n.secs == 0 {
-            n.secs = self.job.take.secs.round() as u32;
-        }
-        let dir = &self.job.out;
-        std::fs::create_dir_all(dir).map_err(|_| Problem::Server)?;
-        let name = notes::file_name(&self.job.started, &n.title);
-        let mut path = dir.join(&name);
-        for i in 2..100 {
-            if !path.exists() {
-                break;
-            }
-            path = dir.join(name.replace(".md", &format!(" ({i}).md")));
-        }
-        // UTF-8 with its mark, so Notepad and Word read the Indonesian and the dashes right.
-        let md = format!("\u{feff}{}", notes::markdown(&n, &self.job.started, true));
-        std::fs::write(&path, md).map_err(|e| {
-            crate::pwarn!("notes: can't save the notes ({e})");
-            Problem::Server
-        })?;
-        crate::pinfo!("notes: saved \"{}\" ({} lines of transcript)", n.title, n.transcript.len());
-        Ok(Saved { notes: n, file: path.to_string_lossy().into_owned(), started: self.job.started })
+    fn save(&self, n: notes::Notes) -> Result<Saved, Problem> {
+        save_notes(&self.job.out, self.job.started, n, self.job.take.secs)
     }
+}
+
+/// Save both local and self-test reports through the same current Markdown
+/// schema, keeping the transcript in the file as before.
+fn save_notes(out: &Path, started: LocalDateTime, mut n: notes::Notes, secs: f64) -> Result<Saved, Problem> {
+    if n.secs == 0 {
+        n.secs = secs.round() as u32;
+    }
+    let dir = out;
+    std::fs::create_dir_all(dir).map_err(|_| Problem::Server)?;
+    let name = notes::file_name(&started, &n.title);
+    let mut path = dir.join(&name);
+    for i in 2..100 {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(name.replace(".md", &format!(" ({i}).md")));
+    }
+    // UTF-8 with its mark, so Notepad and Word read the Indonesian and the dashes right.
+    let md = format!("\u{feff}{}", notes::markdown(&n, &started, true));
+    std::fs::write(&path, md).map_err(|e| {
+        crate::pwarn!("notes: can't save the notes ({e})");
+        Problem::Server
+    })?;
+    crate::pinfo!("notes: saved \"{}\" ({} lines of transcript)", n.title, n.transcript.len());
+    Ok(Saved { notes: n, file: path.to_string_lossy().into_owned(), started })
 }

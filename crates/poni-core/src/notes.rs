@@ -1,14 +1,15 @@
-//! Meeting notes, the Meeting notes add-on: one click and Oyen listens to the
-//! microphone and to the PC's own sound together, so a call in Meet, Zoom,
-//! Teams or WhatsApp is heard with nobody joining it; after Stop the Oyenza
-//! server hears the meeting and writes the notes, which are saved as a
-//! Markdown file on this PC.
+//! Meeting notes, the Meeting notes add-on: one click and Oyen records the
+//! microphone and the PC's own sound together, so a call in Meet, Zoom, Teams
+//! or WhatsApp is heard with nobody joining it; after Stop, local Whisper
+//! transcribes it and the signed-in Codex CLI writes the notes as Markdown on
+//! this PC.
 //!
 //! This is the part without Windows: the two sources mixed onto one track
 //! ([`Mixer`]), the calls' addresses and answers (the contract,
 //! `~/projects/studio-notes/CONTRACT.md`), the page's moments ([`Taker`]),
 //! what went wrong in plain words ([`Problem`]), and the notes as Markdown.
-//! The capture, the uploads and the file are `services/notes.rs`.
+//! The capture, local transcription, report generation and file are
+//! `services/notes.rs`.
 
 use crate::datetime::{LocalDateTime, MONTH_SHORT, WEEKDAY_SHORT};
 use serde_json::Value;
@@ -264,6 +265,14 @@ pub enum Problem {
     Offline,
     /// 401, or no Oyenza key on this PC.
     SignedOut,
+    /// The local Whisper runtime or model is not available yet.
+    WhisperUnavailable,
+    /// Local Whisper could not transcribe the audio.
+    WhisperFailed,
+    /// Codex is not signed in to ChatGPT on this PC.
+    ChatGptSignedOut,
+    /// Codex could not create a report with the requested model.
+    ChatGptFailed,
     /// The server took too long to write.
     TooSlow,
     /// The app closed on a meeting (a crash, a restart, the PC turned off)
@@ -308,6 +317,10 @@ impl Problem {
             Problem::ProRequired => "Meeting notes are part of Studio Pro",
             Problem::Offline => "Can't reach Oyenza",
             Problem::SignedOut => "You're signed out of Oyenza",
+            Problem::WhisperUnavailable => "Local transcription isn't ready",
+            Problem::WhisperFailed => "The local transcription failed",
+            Problem::ChatGptSignedOut => "ChatGPT isn't active on this laptop",
+            Problem::ChatGptFailed => "ChatGPT couldn't write the report",
             Problem::Capture(CaptureIssue::MicDenied) => "The microphone is blocked",
             Problem::Capture(CaptureIssue::NoSound) => "No sound to record",
             Problem::Capture(CaptureIssue::Failed) => "Recording stopped",
@@ -329,6 +342,10 @@ impl Problem {
             Problem::ProRequired => "This Oyenza account doesn't have Pro. Your recording is kept.".into(),
             Problem::Offline => "Your recording is kept. Check the internet, then try again.".into(),
             Problem::SignedOut => "Sign in to Oyenza again: your recording is kept.".into(),
+            Problem::WhisperUnavailable => "The local speech model is still downloading, or whisper-cli is missing. Your recording is kept.".into(),
+            Problem::WhisperFailed => "Your recording is kept. Check the local transcription setup, then try again.".into(),
+            Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Activate ChatGPT, then create the report.".into(),
+            Problem::ChatGptFailed => "Your transcript is kept on this laptop. Check Codex, then try again.".into(),
             Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on Oyenza Studio in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
             Problem::Capture(CaptureIssue::MicDenied) => "Turn on microphone access for desktop apps in Windows Settings.".into(),
             Problem::Capture(CaptureIssue::NoSound) => "Plug in a microphone or speakers, then try again.".into(),
@@ -352,9 +369,9 @@ pub enum Phase {
     Idle,
     /// Listening since `since` (mono seconds).
     Listening { since: f64 },
-    /// The meeting is over and its audio goes up: `sent` of `parts`.
+    /// The meeting is over and its audio is being transcribed: `sent` of `parts`.
     Sending { sent: u32, parts: u32 },
-    /// The server hears it and writes, since `since`.
+    /// The report model is writing, since `since`.
     Writing { since: f64 },
     /// The notes are saved (`Taker::last`).
     Ready,
@@ -535,7 +552,7 @@ pub fn markdown(n: &Notes, started: &LocalDateTime, with_transcript: bool) -> St
             md += &format!("**[{}] {}:** {}\n\n", fmt_length(l.t), l.who, l.text);
         }
     }
-    md += "\n---\nNotes by Oyen, in Oyenza Studio\n";
+    md += "\n---\nNotes created locally by Oyen, in Oyenza Studio\n";
     md
 }
 
