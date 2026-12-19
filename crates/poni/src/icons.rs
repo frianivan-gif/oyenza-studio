@@ -64,7 +64,7 @@ pub enum Icon {
     Transfer,
     /// Oyenza: a credit card bill.
     Card,
-    /// Oyenza: the tab.
+    /// Oyenza: the wallet/account page.
     Wallet,
     /// Oyenza: signed out.
     Unlink,
@@ -129,8 +129,7 @@ pub enum Icon {
     Zai,
     MiniMax,
     OpenRouter,
-    /// The Oyenza mark (Oyen's head): Oyenza Inference. Not the Oyenza tab,
-    /// which is `Wallet`.
+    /// The Oyenza mark (Oyen's head): Oyenza Inference.
     Oyenza,
     /// A padlock: an IELTS level not open yet. (The IELTS tab and its answer
     /// button use `Mic`, the Record page's microphone.)

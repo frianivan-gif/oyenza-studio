@@ -2801,8 +2801,6 @@ impl App {
             }
             self.set_stats(false);
             self.set_sysmon(false);
-            // Oyen arrives in his tab again at the next opening.
-            self.st.ui.oyen_tab = None;
             // Settings closes with the island: it opens again on the page it was opened from.
             if self.st.page == PageKind::Settings {
                 self.st.page = self.st.ui.before_settings.take().filter(|p| pages::tabs(&self.st).contains(p)).unwrap_or_else(|| pages::first_tab(&self.st));
@@ -3354,7 +3352,7 @@ impl App {
                 self.st.notify(Icon::Unlink, palette::TEXT_DIM, title, subtitle, 6.0, None);
             }
         }
-        // The Oyenza tab came or went: the menu changes with it, and the
+        // Oyenza account connection came or went: the menu changes with it, and the
         // window makes room for its page (or no longer has to).
         if self.st.oyenza.link != link_before {
             self.refresh_menu();
@@ -5204,8 +5202,9 @@ impl App {
             }
             "oyenza-code" => {
                 let code = matches!(&self.st.oyenza.link, OyenzaLink::Connecting { code, .. } if code == "KPJX-TMNQ");
-                let ok = code && self.st.pinned && self.st.page == PageKind::Oyenza && pages::tabs(&self.st).contains(&PageKind::Oyenza);
-                Some(("oyenza-code", ok, format!("code shown: {code}; island kept open: {}; page {:?}", self.st.pinned, self.st.page)))
+                let tab = pages::tabs(&self.st).contains(&PageKind::Oyenza);
+                let ok = code && self.st.pinned && self.st.page == PageKind::Oyenza && !tab;
+                Some(("oyenza-code", ok, format!("code shown: {code}; island kept open: {}; Oyenza header tab: {tab}", self.st.pinned)))
             }
             "oyenza-page" => {
                 let o = &self.st.oyenza;
@@ -5253,10 +5252,11 @@ impl App {
                 Some(("secret-backups", ok, d))
             }
             "oyenza-off" => {
-                // Signed out, the tab stays: it is where to sign in again.
+                // Signed out, the account page stays available through sign-in,
+                // but the Oyenza header tab is gone.
                 let tab = pages::tabs(&self.st).contains(&PageKind::Oyenza);
-                let ok = self.st.oyenza.link == OyenzaLink::Off && tab;
-                Some(("oyenza-off", ok, format!("{:?}; Oyenza tab: {tab}", self.st.oyenza.link)))
+                let ok = self.st.oyenza.link == OyenzaLink::Off && !tab;
+                Some(("oyenza-off", ok, format!("{:?}; Oyenza header tab: {tab}", self.st.oyenza.link)))
             }
             "ja-off" => {
                 let status = self.st.addon(JAPANESE_READINGS.id);

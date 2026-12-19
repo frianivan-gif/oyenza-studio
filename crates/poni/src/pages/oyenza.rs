@@ -1,4 +1,4 @@
-//! Oyenza page, always in the tab row with Oyen himself as its tab.
+//! Oyenza account page, opened by the sign-in flow rather than a header tab.
 //!
 //! Signed out: what signing in brings, with Sign in with Oyenza.
 //!

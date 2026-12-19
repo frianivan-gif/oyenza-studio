@@ -13,7 +13,7 @@
 //!   locked or the display is off (one call as soon as it's back);
 //! - the day list every 15 seconds while the Oyenza page is on screen, and
 //!   never otherwise; an answer with nothing new is a few bytes;
-//! - bills every half hour, and all three again when the Oyenza tab opens;
+//! - bills every half hour, and all three again when the Oyenza page opens;
 //! - the steps, only while the Health add-on is on: every 15 minutes while
 //!   the PC is in use and battery saver is off, and when the Health tab opens
 //!   (at most once in 30 seconds, battery saver or not); a server from before

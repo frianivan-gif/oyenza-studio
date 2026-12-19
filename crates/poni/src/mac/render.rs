@@ -143,7 +143,7 @@ enum Scene {
     /// notice with the sum held back, and Settings signed in.
     Oyenza,
     OyenzaCode,
-    /// The Oyenza tab signed out: what signing in brings, and Sign in.
+    /// The Oyenza page signed out: what signing in brings, and Sign in.
     OyenzaSignedOut,
     OyenzaNotice,
     SettingsSignedIn,
@@ -1005,8 +1005,6 @@ fn base_state(theme: Theme) -> AppState {
     st.volume = VolumeState { level: 0.64, muted: false, known: true };
     st.power = PowerState { has_battery: true, percent: 76, charging: false, on_ac: false, saver: false };
     st.stats = SysStats { valid: true, cpu: 0.23, mem_used: 9 << 30, mem_total: 16 << 30, disk_free: 212 << 30, disk_total: 476 << 30, uptime_s: 3 * 86_400 + 4 * 3600 };
-    // Oyen in the Oyenza tab long since arrived: at rest in every picture.
-    st.ui.oyen_tab = Some((crate::oyen::TabMove::Arrive, f64::NEG_INFINITY));
     seed(&mut st);
     st
 }

@@ -331,7 +331,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect);  // draw + handle input
 |---|---|
 | `app.rs` | message loop, island state machine, input, timers, commands |
 | `activities.rs` | collapsed modes + their geometry and drawing |
-| `oyen.rs` | Oyen: draws `poni_core::oyen` frames peeking over the island's edge in his theme (idle, beside the clock, in the media pill), and in every theme as the Oyenza tab's icon (`oyen::tab`: he rises into the tab and waves as the island opens, blinks and flicks an ear now and then, watches the pointer over the tab row, hops when his tab is picked) |
+| `oyen.rs` | Oyen: draws `poni_core::oyen` frames peeking over the island's edge in his theme (idle, beside the clock, in the media pill), plus the account-page face helpers |
 | `pill/*.rs` | the Pill theme (`Theme::Pill`, `look::PILL` with `Shape::Pill`): the island floats `pill::TOP_GAP` below the top edge (`Island::set_floating`); `shape` draws the floating outline, shadow and hit area, `motion` its springs, and one module per surface (`idle`, `status`, `media`, `lyric`, `live`, `hud`, `notice`, `expanded`, `music`) behind hooks in `activities.rs` and `pages` that fall back to Classic's drawing. The Diorama theme (`Theme::Diorama`) is this island too, so `pill::on` is true for both; `diorama` is its resting pill, the app's side of `studio_diorama`'s picture: the moment (the clock, the sun's times, the battery), the glass ball's roll, its slide by hand (`grab`, `slide`, `let_go`; the ball is a widget, `BALL_ID`, that the press handlers on both platforms ask first), the side of the day a hand left it on (`night`, which the whole theme's look follows), and the painting kept between frames |
 | `gfx.rs`, `icons.rs`, `ui.rs`, `island.rs`, `window.rs` | rendering/UI foundation |
 | `state.rs`, `events.rs`, `commands.rs` | shared contracts |
@@ -357,9 +357,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect);  // draw + handle input
   (`%LOCALAPPDATA%\Poni\oyenza-link.bin`; `oyenza-revoke.bin` while a sign-out
   still has to reach the server). The worker (`services/oyenza.rs`) asks
   api.oyenza.app on its own thread, paced by the PC's use and power, and
-  checks the tab's day list every 15 s only while the tab is on screen
+  checks the account page's day list every 15 s only while that page is on screen
   (`App::set_oyenza_watch`, beside the System page's sampler); words,
-  parsing and cadence are in `poni_core::oyenza`, the tab in `pages/oyenza.rs`.
+  parsing and cadence are in `poni_core::oyenza`, the page in `pages/oyenza.rs`.
   The Today page's days (`GET /island/day?days=35`: today and the next five
   weeks of Google Calendar's events and the flights from Gmail that the person
   switched on in oyenza.app) are asked for when Today opens and every 5

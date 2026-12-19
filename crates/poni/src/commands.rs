@@ -60,7 +60,7 @@ pub enum OyenzaCmd {
     Note(String),
     /// Take back a spend just saved (its id).
     Undo(String),
-    /// The Oyenza tab opened: today's money and the bills, now.
+    /// The Oyenza account page opened: today's money and the bills, now.
     Refresh,
     /// The Health tab opened: the steps from the phone, now (unless just asked for).
     RefreshHealth,

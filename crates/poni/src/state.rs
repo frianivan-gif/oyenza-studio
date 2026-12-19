@@ -341,10 +341,6 @@ pub struct PageUiState {
     pub peek_until: f64,
     /// Header tab under the pointer and since when (for hover labels).
     pub tab_hover: Option<(usize, f64)>,
-    /// Oyen in the Oyenza tab: his last move of his own and when it started
-    /// (`oyen::tab`). None while the island is closed: the next opening is
-    /// his arrival.
-    pub oyen_tab: Option<(crate::oyen::TabMove, f64)>,
     /// The module the System page shows under its strip.
     pub system_module: poni_core::sysmon::Module,
     /// The last System reading had a GPU (keeps its chip while the next one is on its way).
@@ -443,7 +439,7 @@ pub enum AgendaState {
     Unavailable,
 }
 
-/// What the Oyenza tab and its notices show (`pages::oyenza`), and the Today
+/// What the Oyenza account page and its notices show (`pages::oyenza`), and the Today
 /// page's day (`pages::today`). Oyen's moods never read any of it: money
 /// never makes him happier or a bill sadder.
 #[derive(Clone, Debug, Default)]
@@ -946,10 +942,11 @@ impl AppState {
             let on = st.settings.addon_on(a.id);
             st.addons.insert(a.id, if !on { AddonStatus::Off } else if a.downloads() { AddonStatus::Checking } else { AddonStatus::Ready });
         }
-        // Last open on the Script, System, Health, Stocks, IELTS or Notes
-        // page, since switched off, or on a tab since hidden: open on the
-        // first tab.
+        // Last open on the Oyenza account page, which no longer has a tab, or
+        // on the Script, System, Health, Stocks, IELTS or Notes page since
+        // switched off, or on a tab since hidden: open on the first tab.
         let off = match st.page {
+            PageKind::Oyenza => true,
             PageKind::Script => !st.script_on(),
             PageKind::System => !st.system_on(),
             PageKind::Health => !st.health_on(),

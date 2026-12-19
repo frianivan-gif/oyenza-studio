@@ -696,7 +696,7 @@ fn fake_oyenza(st: &AppState, scene: Scene, now: f64) -> OyenzaState {
             _ => DayPick::Today,
         },
         bills: vec![
-            // Today's page lists a bill due today; the Oyenza tab's scenes keep it tomorrow.
+            // Today's page lists a bill due today; the Oyenza page's scenes keep it tomorrow.
             bill("subscription", "Spotify", day(if scene == Scene::TodayDay { 0 } else { 1 }), Some("Rp 54.990")),
             bill("card", "Kartu Kredit BCA", day(1), None),
             bill("subscription", "Netflix", day(5), Some("Rp 54.000")),
@@ -1107,11 +1107,11 @@ enum Scene {
     OyenzaMoneyShown,
     /// Oyenza: the day before a subscription renews.
     OyenzaBill,
-    /// The Oyenza tab signed out: what signing in brings, and Sign in.
+    /// The Oyenza page signed out: what signing in brings, and Sign in.
     OyenzaSignedOut,
-    /// The Oyenza tab while a sign-in code waits for approval.
+    /// The Oyenza page while a sign-in code waits for approval.
     OyenzaSignIn,
-    /// The Oyenza tab right after a spend was saved (Undo showing).
+    /// The Oyenza page right after a spend was saved (Undo showing).
     OyenzaSaved,
     /// The Health page signed in to Oyenza, no steps from the phone (its switch is off).
     HealthSignedIn,
@@ -3241,7 +3241,7 @@ impl SelfTest {
                 let steps = steps + 1;
                 let waited = now - since;
                 let timed_out = waited > self.settle_limit(app);
-                // No picture mid-blink: the eyes, and Oyen in the Oyenza tab.
+                // No picture mid-blink: the eyes, and Oyen on the Oyenza page.
                 let blinking = (scene == Scene::IdleEyes && mid_blink()) || (scene.expanded() && crate::oyen::mid_rest_move(clock::mono(), 0.3));
                 let ready = steps >= MIN_STEPS && stable >= STABLE_STEPS && !blinking;
                 if ready || timed_out {
@@ -3982,8 +3982,6 @@ impl SelfTest {
             // A voucher's Pro, with its last day, on the Add-ons page that shows it.
             st.set_pro(true, (scene == Scene::AddonsProUntil).then(|| "2027-01-03T10:15:00.000Z".to_string()));
         }
-        // Oyen in the Oyenza tab long since arrived: at rest in every picture.
-        st.ui.oyen_tab = Some((crate::oyen::TabMove::Arrive, f64::NEG_INFINITY));
         if scene.media_playing() {
             st.lyrics.wants_ja_readings = self.lyrics.wants_ja_readings || matches!(scene, Scene::JaOffer | Scene::JaGetting);
         }

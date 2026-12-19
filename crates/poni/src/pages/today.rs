@@ -117,7 +117,7 @@ enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
     SignIn,
-    /// Signing in: the code is on the Oyenza tab.
+    /// Signing in: the code is on the Oyenza account page.
     Code,
     /// Signed in with no app switched on for Today.
     NoApps,
