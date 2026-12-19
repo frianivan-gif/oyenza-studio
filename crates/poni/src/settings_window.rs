@@ -253,7 +253,7 @@ impl Section {
     }
 
     /// Prayer times and Caffeine have a section only while their add-ons are
-    /// on, AI usage only with Studio Pro.
+    /// on; AI usage is available without an account entitlement.
     pub fn shown(self, st: &AppState) -> bool {
         match self {
             Section::Prayer => st.prayer_on(),

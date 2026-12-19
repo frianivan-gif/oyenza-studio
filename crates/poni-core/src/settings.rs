@@ -355,11 +355,11 @@ impl Settings {
         installed && self.addons.get(crate::addons::SCREEN_RECORDER.id).copied().unwrap_or(true)
     }
 
-    /// AI usage is on for an account with Studio Pro (`pro`): the AI tab shows
-    /// and its readers may run. It comes on with Pro, until switched off.
-    pub fn ai_usage_on(&self, pro: bool) -> bool {
-        let allowed = pro || crate::addons::LOCAL_FEATURES_OPEN;
-        allowed && self.addons.get(crate::addons::AI_USAGE.id).copied().unwrap_or(pro)
+    /// AI usage is on: the AI tab shows and its readers may run. It is
+    /// available without an account entitlement and stays on until switched
+    /// off by hand.
+    pub fn ai_usage_on(&self) -> bool {
+        self.addons.get(crate::addons::AI_USAGE.id).copied().unwrap_or(true)
     }
 
     /// Clamp values a user may have hand-edited into nonsense.

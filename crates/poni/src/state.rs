@@ -425,7 +425,8 @@ pub enum OyenzaLink {
     Connected { account: String },
 }
 
-/// Where the Today page's day stands (`OyenzaState::agenda`).
+/// Where a Today agenda stands (used by both the direct Windows providers and
+/// the legacy Mac Oyenza path).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgendaState {
     /// Not asked yet since signing in or opening.
@@ -435,13 +436,39 @@ pub enum AgendaState {
     Ready,
     /// The last ask failed; `agenda` may still hold an older answer.
     Failed,
-    /// The server has no day for Today (from before it, or switched off there).
+    /// The legacy server has no day for Today.
     Unavailable,
 }
 
-/// What the Oyenza account page and its notices show (`pages::oyenza`), and the Today
-/// page's day (`pages::today`). Oyen's moods never read any of it: money
-/// never makes him happier or a bill sadder.
+/// One direct provider's connection and last error, kept in memory only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarProviderState {
+    pub connected: bool,
+    pub connecting: bool,
+    pub error: Option<String>,
+}
+
+/// Direct Google Calendar/Gmail and Outlook data for the Windows Today page.
+/// OAuth tokens remain in the DPAPI-backed service, never in `AppState`.
+#[derive(Clone, Debug, Default)]
+pub struct CalendarState {
+    pub google: CalendarProviderState,
+    pub outlook: CalendarProviderState,
+    pub agenda: Option<poni_core::agenda::Answer>,
+    pub agenda_unix: Option<i64>,
+    pub agenda_state: AgendaState,
+}
+
+impl CalendarState {
+    pub fn any_connected(&self) -> bool {
+        self.google.connected || self.outlook.connected
+    }
+}
+
+/// What the Oyenza account page and its notices show (`pages::oyenza`), plus
+/// the legacy Mac Today day. Windows Today keeps its direct-provider data in
+/// [`CalendarState`]. Oyen's moods never read any of it: money never makes him
+/// happier or a bill sadder.
 #[derive(Clone, Debug, Default)]
 pub struct OyenzaState {
     pub link: OyenzaLink,
@@ -807,6 +834,7 @@ pub struct AppState {
     /// Whether the meeting server answers (None = not asked yet: no pairs).
     pub pair_server: Option<bool>,
     pub oyenza: OyenzaState,
+    pub calendar: CalendarState,
     /// Where each add-on stands, by id (every one in `poni_core::addons::ALL`).
     pub addons: BTreeMap<&'static str, AddonStatus>,
     /// New versions (`crate::updates`): what Settings, the menu and the
@@ -913,6 +941,7 @@ impl AppState {
             paired: Vec::new(),
             pair_server: None,
             oyenza: OyenzaState::default(),
+            calendar: CalendarState::default(),
             addons: BTreeMap::new(),
             update: UpdateView::default(),
             prayer: PrayerState::default(),
@@ -1031,8 +1060,8 @@ impl AppState {
         self.addon(poni_core::addons::CAFFEINE.id) == AddonStatus::Ready
     }
 
-    /// The Downloader add-on is on, with its tools in place, for an account
-    /// with Studio Pro: the Downloads tab shows.
+    /// The Downloader add-on is on, with its tools in place: the Downloads
+    /// tab shows.
     pub fn downloader_on(&self) -> bool {
         self.downloader_offered && self.addon(poni_core::addons::DOWNLOADER.id) == AddonStatus::Ready
     }
@@ -1057,10 +1086,10 @@ impl AppState {
         self.addon(poni_core::addons::IELTS.id) == AddonStatus::Ready
     }
 
-    /// AI usage is on: the AI tab shows and its readers may run. It takes an
-    /// account the server says has Studio Pro.
+    /// AI usage is on: the AI tab shows and its readers may run without an
+    /// account entitlement.
     pub fn ai_usage_on(&self) -> bool {
-        self.settings.ai_usage_on(self.studio_pro() == Some(true))
+        self.settings.ai_usage_on()
     }
 
     /// The signed-in account has Studio Pro, as the server last said.

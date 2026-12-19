@@ -4,6 +4,7 @@
 //! `WM_APP_EVENT` to the island window; the UI thread drains the channel.
 
 use crate::gfx::Image;
+use crate::commands::CalendarProvider;
 use crate::state::{MediaSession, PowerState, SysStats};
 use poni_core::health::HealthSnapshot;
 use poni_core::lrc::Lyrics;
@@ -106,17 +107,9 @@ pub enum OyenzaEvent {
     /// The steps the phone sent, for the Health page; None: none to show (off in
     /// Oyenza on the phone, or a server from before steps).
     Health(Option<HealthSnapshot>),
-    /// The day for the Today page, from the apps switched on in oyenza.app (asked
-    /// while the page is on screen).
-    Day(agenda::Answer),
-    /// The server has no day for the Today page (a server from before it, or
-    /// switched off there): the page stays as it was before signing in mattered.
-    DayUnavailable,
     /// Whether the account has Studio Pro (a server from before Pro: no),
     /// and when it ends, where the server says (`oyenza::ProAnswer`).
     Pro { pro: bool, until: Option<String> },
-    /// The day couldn't be read just now (offline, a server error).
-    DayFailed,
     NoteSaved(Vec<Saved>),
     /// The note wasn't saved; the island puts `text` back and says why (`code`).
     NoteFailed { text: String, code: String },
@@ -124,6 +117,18 @@ pub enum OyenzaEvent {
     UndoFailed(String),
     /// Signed out: from the tray, or by the server (disconnected in oyenza.app).
     Disconnected { by_server: bool },
+}
+
+/// What the direct Google/Outlook calendar worker reports.
+#[derive(Clone, Debug)]
+pub enum CalendarEvent {
+    Restored { provider: CalendarProvider },
+    Connecting { provider: CalendarProvider },
+    Connected { provider: CalendarProvider },
+    AuthFailed { provider: CalendarProvider, detail: String },
+    Disconnected { provider: CalendarProvider },
+    Data { answer: agenda::Answer, at: i64 },
+    Failed { provider: CalendarProvider, detail: String },
 }
 
 pub enum AppEvent {
@@ -169,6 +174,7 @@ pub enum AppEvent {
     /// Paired phones: pairing done, the list changed, files from a phone.
     Paired(poni_core::pairdrop::MeetEvent),
     Oyenza(OyenzaEvent),
+    Calendar(CalendarEvent),
     /// Where an add-on's files stand (`services::addons`).
     Addon { id: &'static str, status: poni_core::addons::Status },
     /// What the update file said (`services::update`).

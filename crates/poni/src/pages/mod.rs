@@ -63,7 +63,7 @@ pub enum PageKind {
     Tasks,
     Focus,
     /// AI usage: how much of each AI coding plan is left (`pages::usage`).
-    /// Part of Studio Pro: in the row with it, until switched off.
+    /// Available without an account entitlement, until switched off.
     Ai,
     /// Oyenza account page: signed out, the way to sign in; signed in, the
     /// money by day. It is opened by the sign-in flow, not shown in the tab
@@ -232,8 +232,7 @@ impl PageKind {
     /// The island's own pages, which Settings can take off the row, and
     /// Notifications, which goes off with its tab (it's offered only where
     /// the copy can read notifications). The Oyenza account page is not in
-    /// this list; the add-ons' pages come and go with their switches, AI's
-    /// with Studio Pro.
+    /// this list; the add-ons' pages come and go with their switches.
     pub const HIDEABLE: [PageKind; 6] = [PageKind::Media, PageKind::Today, PageKind::Shelf, PageKind::Tasks, PageKind::Focus, PageKind::Notifications];
 
     pub fn hideable(self) -> bool {
@@ -241,14 +240,14 @@ impl PageKind {
     }
 }
 
-/// The tabs in the header: every page but Settings, AI only with Studio Pro,
-/// and Health, IELTS, Notes,
+/// The tabs in the header: every page but Settings, and Health, IELTS, Notes,
 /// System, Script, Record, Prayer and Stocks only while their add-ons are on.
 /// Music, Today, Shelf, Tasks and Focus unless Settings took them off the
 /// row; one of those still shows while its page is open (a file dropped on
 /// the island opens the Shelf). Notifications wherever the copy can read
-/// them, unless Settings switched it off. AI is there with Studio Pro, while
-/// Oyenza's account page stays available to the sign-in flow without a tab.
+/// them, unless Settings switched it off. AI follows its own add-on switch,
+/// while Oyenza's account page stays available to the sign-in flow without a
+/// tab.
 /// Add-ons is last, in both apps.
 pub fn tabs(st: &AppState) -> Vec<PageKind> {
     row(st, Some(st.page))
@@ -754,13 +753,13 @@ mod tests {
 
     #[test]
     fn the_row_is_the_island_s_own_pages_then_the_plus() {
-        // Music, then Today beside it; Focus where Today was; AI after it,
-        // with Studio Pro. Oyenza stays out of the header row.
+        // Music, then Today beside it; Focus where Today was; AI after it.
+        // Oyenza stays out of the header row.
         use PageKind::*;
         let mut st = state();
-        assert_eq!(tabs(&st), [Media, Today, Shelf, Tasks, Focus, Addons]);
+        assert_eq!(tabs(&st), [Media, Today, Shelf, Tasks, Focus, Ai, Addons]);
         st.oyenza.link = OyenzaLink::Connected { account: "a•••@example.com".into() };
-        assert_eq!(tabs(&st), [Media, Today, Shelf, Tasks, Focus, Addons]);
+        assert_eq!(tabs(&st), [Media, Today, Shelf, Tasks, Focus, Ai, Addons]);
         st.oyenza.pro = Some(true);
         assert_eq!(tabs(&st), [Media, Today, Shelf, Tasks, Focus, Ai, Addons]);
         // The add-ons' pages come after AI, before the "+".
@@ -855,21 +854,21 @@ mod tests {
     }
 
     #[test]
-    fn ai_has_a_tab_only_with_studio_pro_and_never_makes_the_window_taller() {
+    fn ai_has_a_tab_without_studio_pro_and_never_makes_the_window_taller() {
         let mut st = state();
-        assert!(!tabs(&st).contains(&PageKind::Ai), "signed out");
+        assert!(tabs(&st).contains(&PageKind::Ai), "available signed out");
         st.oyenza.link = OyenzaLink::Connected { account: "a\u{2022}\u{2022}\u{2022}@example.com".into() };
-        assert!(!tabs(&st).contains(&PageKind::Ai), "before the server's answer");
+        assert!(tabs(&st).contains(&PageKind::Ai), "before the server's answer");
         st.oyenza.pro = Some(false);
-        assert!(!tabs(&st).contains(&PageKind::Ai), "an account without Pro");
+        assert!(tabs(&st).contains(&PageKind::Ai), "an account without Pro");
         st.oyenza.pro = Some(true);
-        assert!(tabs(&st).contains(&PageKind::Ai), "on with Pro, nothing to switch on");
+        assert!(tabs(&st).contains(&PageKind::Ai), "on with Pro too");
         st.settings.set_addon(poni_core::addons::AI_USAGE.id, false);
         assert!(!tabs(&st).contains(&PageKind::Ai), "switched off under Add-ons");
         assert_eq!(PageKind::from_key("ai"), PageKind::Ai);
-        // Pro isn't known yet at start: an island last open on the AI tab opens on the first tab.
+        // An island last open on the AI tab opens there again when it is on.
         let store = Store { last_page: "ai".into(), ..Store::default() };
-        assert_eq!(AppState::new(Settings { remember_page: true, ..Settings::default() }, store).page, PageKind::ALL[0]);
+        assert_eq!(AppState::new(Settings { remember_page: true, ..Settings::default() }, store).page, PageKind::Ai);
         assert!(content_height(PageKind::Ai, &st) <= content_height(PageKind::System, &st));
     }
 
@@ -914,23 +913,26 @@ mod tests {
     }
 
     #[test]
-    fn downloads_has_a_tab_only_with_studio_pro() {
+    fn downloads_has_a_tab_without_studio_pro() {
         for (page, addon) in [(PageKind::Downloads, poni_core::addons::DOWNLOADER)] {
             let mut st = state();
             st.downloader_offered = true;
             st.settings.set_addon(addon.id, true);
             st.addons.insert(addon.id, poni_core::addons::Status::Ready);
-            assert!(!tabs(&st).contains(&page), "{}: signed out", addon.id);
+            assert!(tabs(&st).contains(&page), "{}: signed out", addon.id);
             st.oyenza.link = OyenzaLink::Connected { account: "a•••@example.com".into() };
-            assert!(!tabs(&st).contains(&page), "{}: before the server's answer", addon.id);
+            assert!(tabs(&st).contains(&page), "{}: before the server's answer", addon.id);
             st.oyenza.pro = Some(false);
-            assert!(!tabs(&st).contains(&page), "{}: an account without Pro", addon.id);
+            assert!(tabs(&st).contains(&page), "{}: an account without Pro", addon.id);
             st.oyenza.pro = Some(true);
             assert!(tabs(&st).contains(&page), "{}", addon.id);
-            // Signed out again: gone, whatever the server said before.
+            // The platform offer still matters; the account does not.
             st.oyenza.link = OyenzaLink::Off;
-            assert!(!tabs(&st).contains(&page), "{}", addon.id);
-            // Pro isn't known yet at start: an island last open on its page opens on the first tab.
+            assert!(tabs(&st).contains(&page), "{}", addon.id);
+            st.downloader_offered = false;
+            assert!(!tabs(&st).contains(&page), "{}: not offered here", addon.id);
+            // The platform offer isn't known yet at start: an island last
+            // open on its page opens on the first tab.
             let store = Store { last_page: page.key().into(), ..Store::default() };
             let mut settings = Settings { remember_page: true, ..Settings::default() };
             settings.set_addon(addon.id, true);
@@ -938,6 +940,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn today_keeps_its_tiles_only_for_a_server_without_the_day() {
         use crate::state::AgendaState;
@@ -945,13 +948,31 @@ mod tests {
         // Signed out: the sign-in card, so no stats are read for tiles.
         assert!(!today::shows_tiles(&st));
         st.oyenza.link = OyenzaLink::Connected { account: "a•••@example.com".into() };
+        st.calendar.google.connected = true;
         assert!(!today::shows_tiles(&st), "getting the day");
         st.oyenza.agenda_state = AgendaState::Unavailable;
+        st.calendar.agenda_state = AgendaState::Unavailable;
         assert!(today::shows_tiles(&st));
         // The day for today, Calendar switched on: the day, and a look at the next minute.
         let today = st.day_key();
         st.oyenza.agenda = Some(poni_core::agenda::sample(&today, 600));
+        st.calendar.agenda = Some(poni_core::agenda::sample(&today, 600));
         st.oyenza.agenda_state = AgendaState::Ready;
+        st.calendar.agenda_state = crate::state::AgendaState::Ready;
+        assert!(!today::shows_tiles(&st));
+        assert!(today::next_wake(&st).is_some_and(|t| t > st.now && t <= st.now + 60.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn today_reads_the_direct_calendar_state() {
+        let mut st = state();
+        assert!(!today::shows_tiles(&st));
+        st.calendar.google.connected = true;
+        assert!(!today::shows_tiles(&st), "waiting for the provider");
+        let today = st.day_key();
+        st.calendar.agenda = Some(poni_core::agenda::sample(&today, 600));
+        st.calendar.agenda_state = crate::state::AgendaState::Ready;
         assert!(!today::shows_tiles(&st));
         assert!(today::next_wake(&st).is_some_and(|t| t > st.now && t <= st.now + 60.0));
     }

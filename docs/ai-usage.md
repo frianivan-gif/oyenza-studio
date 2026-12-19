@@ -1,6 +1,6 @@
 # AI usage
 
-**AI usage** is part of Studio Pro: the AI tab and its notices come with an account that has Pro, and switch off under Add-ons. The **AI** tab shows how much is left of the AI coding plans on your computer, and your Oyenza Inference balance once you connect it. This page says, for each service, what Oyenza Studio reads on your computer, which server it asks, how often, what the card shows, and whether it needs a key you type. [PRIVACY.md](../PRIVACY.md) has the short version.
+**AI usage** is available without Studio Pro: the AI tab and its notices switch off under Add-ons. The **AI** tab shows how much is left of the AI coding plans on your computer, and your Oyenza Inference balance once you connect it. This page says, for each service, what Oyenza Studio reads on your computer, which server it asks, how often, what the card shows, and whether it needs a key you type. [PRIVACY.md](../PRIVACY.md) has the short version.
 
 ## When it reads
 

@@ -60,7 +60,7 @@ use crate::paths;
 use crate::png;
 use crate::state::{
     AgendaState, AppState, CityFile, FpsAccess, GameState, Hud, HudKind, InlineAction, Locate, LyricsState, LyricsStatus, MediaSession, Notice, NoticeAction, OyenzaLink,
-    OyenzaState, PhoneAsk, PairedPhone, PhoneDrop, PhoneTransfer, PhoneView, PowerState, PrayerState, SysStats, VolumeState,
+    CalendarState, OyenzaState, PhoneAsk, PairedPhone, PhoneDrop, PhoneTransfer, PhoneView, PowerState, PrayerState, SysStats, VolumeState,
 };
 use crate::ui::wid;
 use poni_core::addons::{Status as AddonStatus, CAFFEINE, DOWNLOADER, HEALTH, IELTS, JAPANESE_READINGS, MEETING_NOTES, PRAYER_TIMES, SCRIPT_READER, STOCKS, SYSTEM};
@@ -720,9 +720,8 @@ fn fake_oyenza(st: &AppState, scene: Scene, now: f64) -> OyenzaState {
     }
 }
 
-/// The Today page's days for its scenes, around the clock it runs at
-/// (`agenda::sample`); none switched on for `TodayNoApps`, Google Calendar
-/// off (so no events came) for `TodayOff`.
+/// The legacy agenda fixture used by the Oyenza account state. Windows Today
+/// gets its provider-specific fixture from `fake_calendar` below.
 fn fake_agenda(st: &AppState, scene: Scene) -> Option<poni_core::agenda::Answer> {
     use poni_core::agenda::{sample, Answer, Source};
     let today = st.day_key();
@@ -738,6 +737,57 @@ fn fake_agenda(st: &AppState, scene: Scene) -> Option<poni_core::agenda::Answer>
         Scene::TodayNoApps => Some(Answer::none(&today)),
         _ => None,
     }
+}
+
+/// The Windows Today page reads direct provider state, rather than the
+/// Oyenza account state used by the older account and Mac scenes.
+fn fake_calendar(st: &AppState, scene: Scene) -> CalendarState {
+    use poni_core::agenda::{sample, Answer, CalendarSource, Event, Source};
+    let today = st.day_key();
+    let mut state = CalendarState::default();
+    match scene {
+        Scene::TodayDay | Scene::TodayPicked => {
+            state.google.connected = true;
+            state.outlook.connected = true;
+            let mut answer = sample(&today, st.local.hour as i32 * 60 + st.local.minute as i32);
+            answer.apps.outlook = Source::On;
+            let tomorrow = poni_core::agenda::day_key(poni_core::agenda::day_num(&today).unwrap_or(0) + 1);
+            answer.events.push(Event {
+                title: "Outlook planning sync".into(),
+                start: format!("{tomorrow} 11:30"),
+                end: format!("{tomorrow} 12:00"),
+                all_day: false,
+                place: Some("Teams room".into()),
+                join: Some("https://teams.microsoft.com/l/meetup-join/sample".into()),
+                link: Some("https://outlook.live.com/calendar/0/view/day".into()),
+                source: CalendarSource::Outlook,
+            });
+            state.agenda = Some(answer);
+            state.agenda_unix = Some(st.unix - 120);
+            state.agenda_state = AgendaState::Ready;
+        }
+        Scene::TodayOff => {
+            state.google.connected = true;
+            let mut answer = sample(&today, st.local.hour as i32 * 60 + st.local.minute as i32);
+            answer.apps.googlecalendar = Source::Off;
+            answer.events.clear();
+            state.agenda = Some(answer);
+            state.agenda_unix = Some(st.unix - 120);
+            state.agenda_state = AgendaState::Ready;
+        }
+        Scene::TodayNoApps => {
+            state.google.connected = true;
+            state.agenda = Some(Answer::none(&today));
+            state.agenda_unix = Some(st.unix - 120);
+            state.agenda_state = AgendaState::Ready;
+        }
+        Scene::TodayTiles => {
+            state.google.connected = true;
+            state.agenda_state = AgendaState::Failed;
+        }
+        _ => {}
+    }
+    state
 }
 
 /// The WhatsApp message in the Notifications scenes (made up: the self-test
@@ -1311,8 +1361,8 @@ enum Scene {
     /// Meeting notes before a meeting, the person's Live words switch on.
     NotesLiveSwitch,
     /// The Add-ons page signed out where the Downloader is offered, its
-    /// tools in place from before: the Downloader and Notifications stay
-    /// off, each saying "Sign in with your Oyenza account".
+    /// tools in place from before: the Downloader row is off until switched
+    /// on, without an account lock.
     AddonsPro,
     /// What a Pro add-on does, the page its row opens without Pro.
     AddonsAbout,
@@ -1540,8 +1590,8 @@ const SCENES: [Scene; 151] = [
     Scene::SettingsUpdate,
     Scene::UpdateSheet,
     Scene::UpdateReady,
-    // The Today page signed in: the day, no app switched on, and a server
-    // without the day (signed out, `Page(Today)` above shows the sign-in card).
+    // Today: merged direct-provider data, no provider data, a failed request,
+    // an off Google Calendar source, and a picked date.
     Scene::TodayDay,
     Scene::TodayNoApps,
     Scene::TodayTiles,
@@ -1578,7 +1628,7 @@ const SCENES: [Scene; 151] = [
     Scene::Page(PageKind::Notifications),
     Scene::NotifyAsk,
     Scene::NotifyNoPackage,
-    // The AI tab, with Studio Pro after Focus, in every picture the page has
+    // The AI tab, available without Studio Pro, in every picture the page has
     // (`AiPicture::ALL`): plans, troubles, nothing found, the first look,
     // Oyenza Inference connecting and connected, the Services list and a
     // key being typed there.
@@ -1617,7 +1667,8 @@ const SCENES: [Scene; 151] = [
     Scene::NotesActivity,
     Scene::NotesPro,
     Scene::NotesProRequired,
-    // The Add-ons page signed out, without Pro: no Downloader row.
+    // The Add-ons page signed out: the free Downloader row is present, off
+    // until switched on.
     Scene::AddonsPro,
     // The island dragged along the top edge, closed, then open at the edge.
     Scene::IslandDrag,
@@ -1852,18 +1903,9 @@ impl Scene {
         matches!(self, Scene::Page(PageKind::Downloads) | Scene::DownloadsEmpty | Scene::AddonsDownloader | Scene::DownloadActivity | Scene::AddonsPro)
     }
 
-    /// Signed in to an account with Studio Pro: the Downloader's own scenes
-    /// and the AI tab's, which only Pro shows.
+    /// A scene that needs Studio Pro's account state.
     fn pro(self) -> bool {
-        matches!(
-            self,
-            Scene::Page(PageKind::Downloads)
-                | Scene::DownloadsEmpty
-                | Scene::AddonsDownloader
-                | Scene::DownloadActivity
-                | Scene::Ai(_)
-                | Scene::AddonsProUntil
-        )
+        matches!(self, Scene::AddonsProUntil)
     }
 
     /// Oyenza Studio Recorder is installed (Record by the Script page's Paste,
@@ -3326,7 +3368,7 @@ impl SelfTest {
                 // then General and Appearance light.
                 let mut list: Vec<_> = crate::settings_window::sections(&app.st).into_iter().map(|s| (s, false)).collect();
                 list.extend([(crate::settings_window::Section::General, true), (crate::settings_window::Section::Appearance, true)]);
-                // AI usage takes Studio Pro: its section as an account with Pro has it.
+                // AI usage is free: its section is present without an account entitlement.
                 let ai = crate::settings_window::Section::Ai;
                 if !list.contains(&(ai, false)) {
                     list.push((ai, false));
@@ -3924,6 +3966,7 @@ impl SelfTest {
             _ => None,
         };
         st.oyenza = if scene.oyenza() { fake_oyenza(st, scene, now) } else { OyenzaState::default() };
+        st.calendar = fake_calendar(st, scene);
         // Today's list starts at today, or at the date clicked ten days on.
         st.ui.today_pick = (scene == Scene::TodayPicked).then(|| poni_core::agenda::day_num(&st.day_key()).unwrap_or(0) + 10);
         st.ui.today_jump = st.ui.today_pick.is_some();
@@ -3967,7 +4010,8 @@ impl SelfTest {
         seed_caffeine(st, scene);
         // The Downloader: offered in its own scenes, and on there (its tools
         // in place, so the tab shows) except on the Add-ons page, whose row
-        // shows it off; signed out (`AddonsPro`) its row says what it is.
+        // shows it off until switched on. It is free, including signed out
+        // (`AddonsPro`).
         // Its setting stays as it is, as for Prayer times above.
         st.downloader_offered = scene.downloader();
         let tab = scene.downloader() && scene != Scene::AddonsDownloader;
@@ -4521,13 +4565,9 @@ impl SelfTest {
         }
         if scene.downloader() {
             // The Downloads tab shows once the Downloader is on, not while
-            // it's off, nor without Pro with its tools in place.
+            // its row is off. Account state does not affect it.
             let shown = pages::tabs(&app.st).contains(&PageKind::Downloads);
-            let want = if poni_core::addons::LOCAL_FEATURES_OPEN {
-                scene != Scene::AddonsDownloader
-            } else {
-                !matches!(scene, Scene::AddonsDownloader | Scene::AddonsPro)
-            };
+            let want = !matches!(scene, Scene::AddonsDownloader | Scene::AddonsPro);
             checks.push(check("downloads-tab", shown == want, format!("Downloads tab shown: {shown}, want {want}")));
         }
 

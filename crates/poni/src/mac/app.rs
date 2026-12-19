@@ -488,8 +488,8 @@ pub struct App {
     today_watch: bool,
     /// The Health page is on screen (it asks for the phone's steps as it opens).
     health_shown: bool,
-    /// The IELTS or Add-ons page is on screen (it asks whether the account
-    /// has Studio Pro as it opens).
+    /// The IELTS, Notes or Add-ons page is on screen (it asks whether the
+    /// account has Studio Pro as it opens).
     pro_shown: bool,
     /// Files are being dragged over the island.
     drag_hover: bool,
@@ -619,7 +619,7 @@ impl App {
         pinfo!("screen {}x{} pt at {}x, notch {:?}", screen.w, screen.h, screen.scale, screen.notch);
         let gfx = Gfx::new(screen.scale);
         let mut st = AppState::new(settings, store);
-        // The Downloader (Studio Pro): the Mac has it too.
+        // The Downloader: the Mac has it too.
         st.downloader_offered = true;
         st.now = clock::mono();
         st.local = clock::local_now();
@@ -1121,8 +1121,8 @@ impl App {
     /// Hand the add-on switches to the downloader, starting it when one is
     /// on. It checks the files of the ones on (downloading what's missing),
     /// deletes those of one switched off, and sleeps in between; with none
-    /// on, it isn't started (see `AppEvent::Addon` for its end). A Studio Pro
-    /// add-on's files (the Downloader's tools) wait for Pro (`pro_changed`).
+    /// on, it isn't started (see `AppEvent::Addon` for its end). Pro add-on
+    /// files wait for Pro (`pro_changed`).
     fn sync_addons(&mut self) {
         let on: Vec<&'static str> = pages::addons::OFFERED.iter().filter(|a| a.downloads() && self.st.settings.addon_on(a.id)).map(|a| a.id).collect();
         let pro = self.st.studio_pro() == Some(true);
@@ -3198,8 +3198,9 @@ impl App {
         }
     }
 
-    /// The IELTS, Notes, Add-ons or AI page came on screen: whether the account has
-    /// Studio Pro, now (unless just asked). Never signed in: nothing starts.
+    /// The IELTS, Notes or Add-ons page came on screen: whether the account
+    /// has Studio Pro, now (unless just asked). Never signed in: nothing
+    /// starts. AI usage and the Downloader are free.
     fn set_pro_shown(&mut self, on: bool) {
         if on != self.pro_shown {
             self.pro_shown = on;
@@ -3373,24 +3374,21 @@ impl App {
         }
     }
 
-    /// Signed in (at start, or just now) with the Downloader switched on:
-    /// whether the account has Studio Pro, now, so its tab doesn't wait for
-    /// the Add-ons page to open (`pages::addons::pro_wanted`).
+    /// Signed in (at start, or just now) with a Pro add-on switched on:
+    /// whether the account has Studio Pro, now, so its page doesn't wait for
+    /// the Add-ons page to open (`pages::addons::pro_wanted`). AI usage and
+    /// the Downloader are free and don't trigger this check.
     fn ask_pro(&self) {
         if let (true, Some(o)) = (pages::addons::pro_wanted(&self.st), &self.oyenza) {
             o.send(OyenzaCmd::CheckPro);
         }
     }
 
-    /// Studio Pro came, or went (the server's word, or signing out): the
-    /// Downloader's downloads stop as it goes, and its files come with it
-    /// (`AddonService::set_pro`). Its tab follows by itself (`downloader_on`),
-    /// and its page on screen leaves for Add-ons (`tick`).
+    /// Studio Pro came, or went (the server's word, or signing out): Pro
+    /// add-on file handling follows it (`AddonService::set_pro`). AI usage
+    /// and the Downloader remain available without Pro.
     fn pro_changed(&mut self) {
         let pro = self.st.studio_pro() == Some(true);
-        if !pro && !poni_core::addons::LOCAL_FEATURES_OPEN {
-            self.downloads_off();
-        }
         if let Some(a) = self.addons.as_ref() {
             a.set_pro(pro);
         }
@@ -3741,7 +3739,7 @@ impl App {
         self.set_oyenza_watch(self.mode == Mode::Expanded(PageKind::Oyenza));
         self.set_today_watch(self.mode == Mode::Expanded(PageKind::Today));
         self.set_health_shown(self.mode == Mode::Expanded(PageKind::Health));
-        self.set_pro_shown(matches!(self.mode, Mode::Expanded(PageKind::Ielts | PageKind::Notes | PageKind::Addons | PageKind::Ai)));
+        self.set_pro_shown(matches!(self.mode, Mode::Expanded(PageKind::Ielts | PageKind::Notes | PageKind::Addons)));
         self.set_stocks_watch();
         self.set_usage_watch();
         // The Pill theme floats the island below the top edge (below the menu
@@ -4371,10 +4369,9 @@ impl App {
             // of this Mac is read), then its keychain reader on test items.
             "ai-page" => {
                 self.st.notice = None;
-                // AI usage is part of Studio Pro: signed in with it for the AI
-                // steps ("ai-secret" ends them).
+                // AI usage is free; this account is only for the AI steps
+                // ("ai-secret" ends them).
                 self.st.oyenza.link = OyenzaLink::Connected { account: "a\u{2022}\u{2022}\u{2022}@example.com".into() };
-                self.st.oyenza.pro = Some(true);
                 let now = self.st.now;
                 pages::usage::picture(&mut self.st, pages::usage::Picture::Plans, now);
                 self.set_page(PageKind::Ai);

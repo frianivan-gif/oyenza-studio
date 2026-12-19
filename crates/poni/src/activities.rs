@@ -1231,8 +1231,7 @@ mod tests {
         st.downloads.add(url.into(), poni_core::ytdlp::Mode::Video, 0)
     }
 
-    /// The Downloader on for an account with Studio Pro, with `n` downloads
-    /// starting (no size known yet).
+    /// The Downloader on, with `n` downloads starting (no size known yet).
     fn with_downloads(mut st: AppState, n: usize) -> AppState {
         st.downloader_offered = true;
         st.oyenza.link = crate::state::OyenzaLink::Connected { account: "a•••@example.com".into() };
@@ -1266,10 +1265,10 @@ mod tests {
         let mut mac = with_downloads(AppState::new(Settings::default(), Store::default()), 1);
         mac.downloader_offered = false;
         assert_eq!(current_activity(&mac), None);
-        // Nor for an account without Studio Pro.
+        // An account without Studio Pro can still use the Downloader.
         let mut free = with_downloads(AppState::new(Settings::default(), Store::default()), 1);
         free.oyenza.pro = Some(false);
-        assert_eq!(current_activity(&free), None);
+        assert_eq!(current_activity(&free), Some(Activity::Download));
     }
 
     #[test]

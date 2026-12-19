@@ -183,7 +183,7 @@ enum Scene {
     /// The IELTS add-on signed in: on the Mac, for now, the coach is on its
     /// way (its microphone and voice come with branch ielts-coach-mac).
     Ielts,
-    /// The Downloader, signed in with Studio Pro: the Downloads page with a
+    /// The Downloader, free to use: the Downloads page with a
     /// download coming in, one waiting, one done and one failed; the closed
     /// island while it downloads (around a notch, the ring and the percent
     /// sit in the ears); and the Add-ons tab with its row.
@@ -353,7 +353,7 @@ const RECORD_SCENES: [Scene; 5] = [Scene::Record, Scene::RecordLive, Scene::Reco
 const IELTS_SCENES: [Scene; 1] = [Scene::Ielts];
 /// The Downloader, last of all (so every other picture keeps its number).
 const DOWNLOAD_SCENES: [Scene; 3] = [Scene::Downloads, Scene::DownloadActivity, Scene::AddonsDownloader];
-/// Meeting notes and every Pro add-on, after the Downloader.
+/// Meeting notes and the remaining Pro add-ons, after the free Downloader.
 const NOTES_SCENES: [Scene; 3] = [Scene::NotesListening, Scene::NotesActivity, Scene::AddonsPro];
 /// The Diorama theme's island at night (21:30), in that theme only, after
 /// its resting pill's pictures: the open card on the Music and Settings
@@ -1338,10 +1338,9 @@ fn render_scene(gfx: &mut Gfx, scene: Scene, theme: Theme, notch: Option<Notch>,
             Mode::Expanded(PageKind::Ielts)
         }
         Scene::Downloads | Scene::DownloadActivity | Scene::AddonsDownloader => {
-            // The Downloader is an add-on, off by default, for Studio Pro: on
-            // for its own scenes, signed in with Pro.
+            // The Downloader is a free add-on, off by default: on for its own
+            // scenes, without an account entitlement.
             st.oyenza = fake_oyenza(&st, false);
-            st.oyenza.pro = Some(true);
             st.downloader_offered = true;
             st.settings.set_addon(poni_core::addons::DOWNLOADER.id, true);
             st.addons.insert(poni_core::addons::DOWNLOADER.id, AddonStatus::Ready);
@@ -1453,9 +1452,8 @@ fn render_scene(gfx: &mut Gfx, scene: Scene, theme: Theme, notch: Option<Notch>,
             }
         }
         Scene::Ai(shows) => {
-            // AI usage is part of Studio Pro: signed in with it.
+            // AI usage is free; no account entitlement is needed.
             st.oyenza = fake_oyenza(&st, false);
-            st.oyenza.pro = Some(true);
             let now = st.now;
             crate::pages::usage::picture(&mut st, shows, now);
             st.page = PageKind::Ai;

@@ -9,14 +9,13 @@
 //! A download that can't reach GitHub waits and tries again (5 s,
 //! doubling to 10 minutes); one whose bytes don't match is thrown away and
 //! not retried until the add-on is switched off and on again. An add-on
-//! whose files this build doesn't pin yet downloads nothing at all. A Studio
-//! Pro add-on's files (`Addon::pro`: the Downloader's tools) are checked and
-//! fetched only for an account the server says has Pro
-//! ([`AddonService::set_pro`]). Without it (at start before the answer,
-//! signed out, a no, or an app that never tells, as the Mac's for now) they
-//! stay as they are, neither checked, fetched nor deleted, so no start,
-//! sign-out or wrong answer costs their download again; switching the
-//! add-on off deletes them as for any other.
+//! whose files this build doesn't pin yet downloads nothing at all. Pro
+//! add-ons' files (`Addon::pro`) are checked and fetched only for an account
+//! the server says has Pro ([`AddonService::set_pro`]). Without it (at start
+//! before the answer, signed out, a no, or an app that never tells, as the
+//! Mac's for now) they stay as they are, neither checked, fetched nor deleted,
+//! so no start, sign-out or wrong answer costs their download again; switching
+//! the add-on off deletes them as for any other.
 //!
 //! GitHub answers a release download (the add-ons' own pre-releases, and
 //! the Downloader's yt-dlp and QuickJS from theirs) with a redirect to its
@@ -172,7 +171,7 @@ fn worker_main(shared: Arc<Shared>, sink: EventSink, dir: PathBuf) {
             if !addon.downloads() {
                 continue;
             }
-            // A Pro add-on's files wait for Pro.
+            // Pro add-on files wait for Pro; free add-ons use their switch alone.
             let Some(on) = wanted(addon, want.get(addon.id).copied().unwrap_or(false), pro) else { continue };
             let h = have.get(addon.id).copied().unwrap_or(Have::Unknown);
             // Switched on again after a failure: a fresh start.
@@ -510,11 +509,11 @@ mod tests {
     use poni_core::addons::JAPANESE_READINGS;
 
     #[test]
-    fn a_pro_add_on_s_files_come_only_with_pro() {
-        use poni_core::addons::{DOWNLOADER, PRAYER_TIMES};
-        // Switched on: kept (and fetched) with Pro, left as they are without it.
+    fn the_downloader_files_are_free_but_other_pro_files_are_gated() {
+        use poni_core::addons::{DOWNLOADER, MEETING_NOTES, PRAYER_TIMES};
+        // The Downloader is free: its tools follow the switch either way.
         assert_eq!(wanted(&DOWNLOADER, true, true), Some(true));
-        assert_eq!(wanted(&DOWNLOADER, true, false), None);
+        assert_eq!(wanted(&DOWNLOADER, true, false), Some(true));
         for pro in [true, false] {
             // Switched off: deleted, Pro or not.
             assert_eq!(wanted(&DOWNLOADER, false, pro), Some(false));
@@ -522,6 +521,10 @@ mod tests {
             assert_eq!(wanted(&PRAYER_TIMES, true, pro), Some(true));
             assert_eq!(wanted(&PRAYER_TIMES, false, pro), Some(false));
         }
+        let mut gated = MEETING_NOTES;
+        gated.pro = true;
+        assert_eq!(wanted(&gated, true, true), Some(true));
+        assert_eq!(wanted(&gated, true, false), None);
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub mod applemusic_ui;
 pub mod audio;
 pub mod backdrop;
 pub mod bluetooth;
+pub mod calendar;
 pub mod clipboard;
 pub mod frames;
 pub mod fullscreen;
@@ -44,7 +45,7 @@ pub mod usage;
 pub mod voice;
 pub mod ws;
 
-use crate::commands::{MediaCmd, OyenzaCmd, UsageCmd};
+use crate::commands::{CalendarCmd, MediaCmd, OyenzaCmd, UsageCmd};
 use crate::events::EventSink;
 use crate::state::MediaSession;
 use poni_core::geom::Color;
@@ -67,6 +68,8 @@ pub struct Services {
     /// Started the first time the AI tab opens or its notices are on
     /// ([`Services::usage_watch`]).
     usage: std::cell::OnceCell<Option<usage::UsageService>>,
+    /// Started the first time Today opens or a direct provider is connected.
+    calendar: std::cell::OnceCell<Option<calendar::CalendarService>>,
     sink: EventSink,
 }
 
@@ -96,9 +99,9 @@ impl Services {
         let pairdrop = started("pair drop", pairdrop::PairDropService::start(sink.clone()));
         // Asleep unless an add-on is on; then it only checks the files it has.
         // The Microsoft Store build has no Downloader, whatever settings.json says.
-        // A Studio Pro add-on's files wait for Pro (`set_pro`): a filter here
-        // would delete the Downloader's tools at every start, before the
-        // server's answer, and fetch them again after it.
+        // Pro add-on files wait for Pro (`set_pro`): a filter here would
+        // delete those files at every start, before the server's answer, and
+        // fetch them again after it.
         let store = crate::autostart::packaged();
         let on = poni_core::addons::ALL
             .iter()
@@ -106,7 +109,21 @@ impl Services {
             .map(|a| a.id)
             .collect();
         let addons = started("add-ons", addons::AddonService::start(sink.clone(), on));
-        Self { media, lyrics, _audio: audio, _bluetooth: bluetooth, fullscreen, oyenza, pairdrop, addons, stocks: std::cell::OnceCell::new(), usage: std::cell::OnceCell::new(), downloader: std::cell::OnceCell::new(), sink: sink.clone() }
+        Self {
+            media,
+            lyrics,
+            _audio: audio,
+            _bluetooth: bluetooth,
+            fullscreen,
+            oyenza,
+            pairdrop,
+            addons,
+            stocks: std::cell::OnceCell::new(),
+            usage: std::cell::OnceCell::new(),
+            downloader: std::cell::OnceCell::new(),
+            calendar: std::cell::OnceCell::new(),
+            sink: sink.clone(),
+        }
     }
 
     pub fn stop(self, _helper: HWND) {
@@ -147,7 +164,7 @@ impl Services {
     }
 
     /// An add-on was switched on (download its files) or off (delete them).
-    /// A Studio Pro add-on's files come only with Pro (`set_pro`).
+    /// Pro add-on files come only with Pro (`set_pro`).
     pub fn set_addon(&self, id: &'static str, on: bool) {
         if let Some(a) = &self.addons {
             a.set(id, on);
@@ -199,6 +216,26 @@ impl Services {
     pub fn oyenza_activity(&self, a: oyenza::Activity) {
         if let Some(o) = &self.oyenza {
             o.set_activity(a);
+        }
+    }
+
+    /// Keep direct calendar sync asleep until Today is visible or the user
+    /// explicitly asks to connect a provider.
+    pub fn calendar_watch(&self, a: calendar::Activity) {
+        if !a.open && self.calendar.get().is_none() {
+            return;
+        }
+        if let Some(s) = self.calendar.get_or_init(|| started("calendar", calendar::CalendarService::start(self.sink.clone()))) {
+            s.set_activity(a);
+        }
+    }
+
+    pub fn calendar_cmd(&self, c: CalendarCmd) {
+        if !matches!(c, CalendarCmd::Connect(_)) && self.calendar.get().is_none() {
+            return;
+        }
+        if let Some(s) = self.calendar.get_or_init(|| started("calendar", calendar::CalendarService::start(self.sink.clone()))) {
+            s.send(c);
         }
     }
 

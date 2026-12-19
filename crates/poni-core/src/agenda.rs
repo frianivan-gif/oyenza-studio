@@ -1,17 +1,13 @@
-//! The days on the Today page, once signed in to Oyenza: what `GET
-//! /island/day` answers (catat-server `island/day.ts`), from the apps the
-//! person switched on for it in oyenza.app (Google Calendar's events, and the
-//! flights Oyenza's Gmail reader kept), with the bills due that the island
-//! already has from Oyenza (`oyenza::Bill`). Studio asks for today and the
-//! next five weeks ([`ASK_DAYS`]); a server from before the weeks, or a person
-//! who hasn't agreed to them in oyenza.app yet, answers the day alone.
+//! The days on the Today page: Google Calendar and Outlook events, plus the
+//! flights extracted from Gmail. The Windows app asks for today and the next
+//! five weeks ([`ASK_DAYS`]); the model remains pure so the Mac renderer can
+//! keep drawing its existing fixtures.
 //!
 //! Pure: the address, reading the answer, and what the page draws (the
 //! meeting on now, the days that hold something, and what each date holds
-//! for the five-week grid). The HTTP is the Oyenza worker's
-//! (`services/oyenza.rs`), which asks only while the Today page is on screen:
-//! when it opens (at most every [`OPEN_GAP_S`]) and every [`EVERY_S`] while it
-//! stays.
+//! for the five-week grid). HTTP belongs to the platform worker: Windows uses
+//! the direct calendar service, while the Mac account integration can keep its
+//! legacy route.
 
 use crate::datetime::{civil_from_days, days_from_civil, weekday_from_days, MONTH_SHORT, WEEKDAY_SHORT};
 use crate::oyenza::{self, Bill, API};
@@ -33,15 +29,16 @@ pub const ASK_DAYS: u32 = 35;
 /// The grid: five weeks from this week's Monday.
 pub const GRID_DAYS: i64 = 35;
 
-/// `day`: the PC's own date (YYYY-MM-DD); `tz` as `oyenza::tz_param`.
+/// Legacy Oyenza URL builder, retained for the Mac/account-page integration.
+/// The Windows Today provider does not call it.
 pub fn url(tz: &str, day: &str) -> String {
     with_query(&format!("{API}/island/day"), &[("tz", tz), ("day", day), ("days", &ASK_DAYS.to_string())])
 }
 
 // ---------------------------------------------------------------- answer
 
-/// How one app went: switched off in oyenza.app, not connected to the
-/// account there, read, or not readable just now.
+/// How one app went: switched off, not connected, read, or not readable just
+/// now. The old Oyenza-backed Mac answer uses the same shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -61,11 +58,31 @@ pub struct Sources {
     pub googlecalendar: Source,
     #[serde(default)]
     pub gmail: Source,
+    #[serde(default)]
+    pub outlook: Source,
 }
 
 impl Sources {
     pub fn any_on(&self) -> bool {
-        self.googlecalendar != Source::Off || self.gmail != Source::Off
+        self.googlecalendar != Source::Off || self.gmail != Source::Off || self.outlook != Source::Off
+    }
+}
+
+/// Which direct calendar provider supplied an event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarSource {
+    #[default]
+    Google,
+    Outlook,
+}
+
+impl CalendarSource {
+    pub fn mark(self) -> Mark {
+        match self {
+            CalendarSource::Google => Mark::Calendar,
+            CalendarSource::Outlook => Mark::Outlook,
+        }
     }
 }
 
@@ -82,9 +99,13 @@ pub struct Event {
     pub place: Option<String>,
     #[serde(default)]
     pub join: Option<String>,
-    /// The event's own page in Google Calendar, opened when it's clicked.
+    /// The event's own page in Google Calendar or Outlook, opened when it's clicked.
     #[serde(default)]
     pub link: Option<String>,
+    /// Direct provider that supplied the event. Old Oyenza answers default to
+    /// Google Calendar so existing fixtures remain readable.
+    #[serde(default)]
+    pub source: CalendarSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -183,7 +204,11 @@ pub fn join_ok(url: &str) -> bool {
 /// `calendarLink`); this checks again.
 pub fn open_ok(url: &str) -> bool {
     let Some((host, path)) = https_parts(url) else { return false };
-    (host == "www.google.com" && path.starts_with("/calendar/")) || host == "calendar.google.com"
+    (host == "www.google.com" && path.starts_with("/calendar/"))
+        || host == "calendar.google.com"
+        || host == "outlook.live.com"
+        || host == "outlook.office.com"
+        || host == "outlook.office365.com"
 }
 
 /// An https URL's host (lowercase) and the rest after it, when it has no
@@ -220,6 +245,7 @@ pub fn meeting_service(url: &str) -> &'static str {
 pub enum Mark {
     Calendar,
     Gmail,
+    Outlook,
     /// Oyenza's own: a bill due.
     Bill,
 }
@@ -236,6 +262,7 @@ pub struct Focus {
     pub left: String,
     /// The place, else the meeting service.
     pub place: Option<String>,
+    pub mark: Mark,
     pub join: Option<String>,
     pub link: Option<String>,
 }
@@ -248,7 +275,7 @@ pub struct Row {
     pub title: String,
     pub detail: String,
     pub join: Option<String>,
-    /// Its page in Google Calendar (checked with [`open_ok`]).
+    /// Its page in Google Calendar or Outlook (checked with [`open_ok`]).
     pub link: Option<String>,
 }
 
@@ -394,7 +421,7 @@ pub fn weeks(answer: &Answer, bills: &[Bill], bills_today: &str, today: &str, no
             let detail = e.place.as_deref().map(one_line).unwrap_or_default();
             for d in start.max(t0)..end.max(start + 1).min(last + 1) {
                 kinds.entry(d).or_default().calendar = true;
-                let row = Row { when: "All day".into(), mark: Mark::Calendar, title: title.clone(), detail: detail.clone(), join: None, link: link.clone() };
+                let row = Row { when: "All day".into(), mark: e.source.mark(), title: title.clone(), detail: detail.clone(), join: None, link: link.clone() };
                 by_day.entry(d).or_default().push((-1, row));
             }
             continue;
@@ -410,7 +437,7 @@ pub fn weeks(answer: &Answer, bills: &[Bill], bills_today: &str, today: &str, no
         } else if s >= 1440 && t0 + i64::from(s / 1440) <= last {
             let d = t0 + i64::from(s / 1440);
             kinds.entry(d).or_default().calendar = true;
-            let row = Row { when: clock(s), mark: Mark::Calendar, title, detail: place_of(e).unwrap_or_default(), join: e.join.clone().filter(|j| join_ok(j)), link };
+            let row = Row { when: clock(s), mark: e.source.mark(), title, detail: place_of(e).unwrap_or_default(), join: e.join.clone().filter(|j| join_ok(j)), link };
             by_day.entry(d).or_default().push((s % 1440, row));
         }
     }
@@ -428,6 +455,7 @@ pub fn weeks(answer: &Answer, bills: &[Bill], bills_today: &str, today: &str, no
             when: format!("{}–{}", clock(s.max(0)), clock(en.min(1440))),
             left: if now { format!("{} left", span(en - now_min)) } else { format!("in {}", span(s - now_min)) },
             place: place_of(e),
+            mark: e.source.mark(),
             join: e.join.clone().filter(|j| join_ok(j)),
             link: e.link.clone().filter(|l| open_ok(l)),
         }
@@ -439,7 +467,7 @@ pub fn weeks(answer: &Answer, bills: &[Bill], bills_today: &str, today: &str, no
         let when = if *s < 0 { "Earlier".to_string() } else { clock(*s) };
         let title = one_line(&e.title);
         let title = if title.is_empty() { "Busy".to_string() } else { title };
-        let row = Row { when, mark: Mark::Calendar, title, detail: place_of(e).unwrap_or_default(), join: e.join.clone().filter(|j| join_ok(j)), link: e.link.clone().filter(|l| open_ok(l)) };
+        let row = Row { when, mark: e.source.mark(), title, detail: place_of(e).unwrap_or_default(), join: e.join.clone().filter(|j| join_ok(j)), link: e.link.clone().filter(|l| open_ok(l)) };
         by_day.entry(t0).or_default().push(((*s).max(0), row));
     }
 
@@ -519,6 +547,7 @@ pub fn sample(today: &str, now_min: i32) -> Answer {
             place: place.map(Into::into),
             join: join.map(Into::into),
             link: Some(format!("https://www.google.com/calendar/event?eid=c2FtcGxl{n}")),
+            source: CalendarSource::Google,
         })
     };
     let meet = Some("https://meet.google.com/abc-defg-hij");
@@ -549,6 +578,7 @@ pub fn sample(today: &str, now_min: i32) -> Answer {
         place: Some("Bandung".into()),
         join: None,
         link: Some("https://www.google.com/calendar/event?eid=b2Zmc2l0ZQ".into()),
+        source: CalendarSource::Google,
     });
     let flight = |days: i64, no: &str, from: &str, to: &str, from_city: &str, to_city: &str, depart: i32, terminal: Option<&str>| Flight {
         day: Some(on(days)),
@@ -571,7 +601,7 @@ pub fn sample(today: &str, now_min: i32) -> Answer {
         days: ASK_DAYS,
         through: None,
         weeks: Some(true),
-        apps: Sources { googlecalendar: Source::On, gmail: Source::On },
+        apps: Sources { googlecalendar: Source::On, gmail: Source::On, outlook: Source::Off },
         events,
         flights,
     }
@@ -582,7 +612,7 @@ mod tests {
     use super::*;
 
     fn event(title: &str, start: &str, end: &str) -> Event {
-        Event { title: title.into(), start: start.into(), end: end.into(), all_day: false, place: None, join: None, link: None }
+        Event { title: title.into(), start: start.into(), end: end.into(), all_day: false, place: None, join: None, link: None, source: CalendarSource::Google }
     }
 
     fn all_day(title: &str, start: &str, end: &str) -> Event {
@@ -591,7 +621,7 @@ mod tests {
 
     /// One day, as a server from before the weeks answers.
     fn answer(events: Vec<Event>, flights: Vec<Flight>) -> Answer {
-        Answer { events, flights, apps: Sources { googlecalendar: Source::On, gmail: Source::On }, ..Answer::none("2026-10-26") }
+        Answer { events, flights, apps: Sources { googlecalendar: Source::On, gmail: Source::On, outlook: Source::Off }, ..Answer::none("2026-10-26") }
     }
 
     /// The five weeks.
@@ -633,7 +663,7 @@ mod tests {
             "events":[{"title":"Product review","start":"2026-10-26 10:00","end":"2026-10-26 11:00","all_day":false,"join":"https://meet.google.com/abc"}],
             "flights":[{"flight":"GA408","airline":"Garuda Indonesia","from":"CGK","to":"DPS","from_city":"Jakarta","to_city":"Bali","depart":"19:05","arrive":"22:00","from_terminal":"3"}]}"#;
         let a = parse(body).expect("reads");
-        assert_eq!(a.apps, Sources { googlecalendar: Source::On, gmail: Source::NotConnected });
+        assert_eq!(a.apps, Sources { googlecalendar: Source::On, gmail: Source::NotConnected, outlook: Source::Off });
         assert_eq!(a.events.len(), 1);
         assert_eq!(a.flights[0].to_city, "Bali");
         // A server from before the weeks: one day, no say about them.

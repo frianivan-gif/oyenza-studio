@@ -4,7 +4,7 @@ The Downloader saves the video or the sound of a link you paste. It's an add-on,
 
 It's on Windows and the Mac (macOS 14 and later, Apple silicon and Intel). The Microsoft Store build doesn't offer it.
 
-It's part of Studio Pro: it switches on, and its tools download, only for an Oyenza account the Oyenza server says has Pro. Signed out or without Pro, its row in Add-ons stays off and says what's missing.
+It's free to use without an Oyenza account or Studio Pro. Switch it on in Add-ons and its tools download; signed out or without Pro, its row works the same way.
 
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) does the work. This page says what the add-on downloads, what runs and when, what goes online, and how yt-dlp is kept up to date.
 

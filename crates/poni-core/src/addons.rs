@@ -263,9 +263,7 @@ pub const SCREEN_RECORDER: Addon = Addon {
 /// a video's picture and sound, is our own small build
 /// (`tools/build-ffmpeg-min.sh`, `addons/downloader/`). Not in the Microsoft
 /// Store build. Nothing runs at rest: the tools only run while a download
-/// does. Part of Studio Pro: its tools download, and it downloads, only for
-/// an account the server says has Pro. Each app has its own tools: this
-/// one, or [`DOWNLOADER_MAC`] on a Mac.
+/// does. Each app has its own tools: this one, or [`DOWNLOADER_MAC`] on a Mac.
 pub const DOWNLOADER: Addon = if cfg!(target_os = "macos") { DOWNLOADER_MAC } else { DOWNLOADER_WINDOWS };
 
 /// The Downloader on Windows: yt-dlp.exe and QuickJS-ng's Windows build from
@@ -293,7 +291,7 @@ pub const DOWNLOADER_WINDOWS: Addon = Addon {
         AddonFile { name: "ffmpeg.exe", size: 2_298_880, sha256: "8a42638bc2c9bed20670a3e89ccb7117345a941e245d8151aa60066cac0b3993", url: None },
         AddonFile { name: "NOTICE.txt", size: 32_624, sha256: "01fb0f44904d1f4789a5bc048fc1b2c29d1a36c25d91469632af03d2402331a0", url: None },
     ],
-    pro: true,
+    pro: false,
 };
 
 /// The Downloader on a Mac: yt-dlp's own Mac build (one file for Apple
@@ -332,11 +330,8 @@ pub fn is_downloader_tool(name: &str) -> bool {
 }
 
 /// AI usage: the AI tab (`studio_usage`), what's left of each AI plan on this
-/// computer and when it resets. A tab for everyone up to 0.2.25; part of
-/// Studio Pro in the versions after it. Its code is in the app, so there is
-/// nothing to download. Without Pro there is no AI tab or Settings section,
-/// and nothing is read. With Pro it's on until switched off
-/// ([`Settings::ai_usage_on`]).
+/// computer and when it resets. Its code is in the app, so there is nothing
+/// to download. It is on until switched off (`Settings::ai_usage_on`).
 pub const AI_USAGE: Addon = Addon {
     id: "ai",
     title: "AI usage",
@@ -344,7 +339,7 @@ pub const AI_USAGE: Addon = Addon {
     mac_blurb: None,
     tag: "",
     files: &[],
-    pro: true,
+    pro: false,
 };
 
 /// IELTS: Oyen's IELTS Speaking coach, the IELTS page (`crate::ielts`):
@@ -511,9 +506,9 @@ mod tests {
     }
 
     #[test]
-    fn pro_is_ai_usage_meeting_notes_ielts_and_the_downloader() {
+    fn pro_is_meeting_notes_and_ielts_only() {
         let pro: Vec<&str> = ALL.iter().filter(|a| a.pro).map(|a| a.id).collect();
-        assert_eq!(pro, vec!["ai", "notes", "ielts", "downloader"]);
+        assert_eq!(pro, vec!["notes", "ielts"]);
     }
 
     #[test]
@@ -535,16 +530,15 @@ mod tests {
     }
 
     #[test]
-    fn ai_usage_comes_with_pro_until_switched_off() {
+    fn ai_usage_is_free_until_switched_off() {
         assert!(!AI_USAGE.downloads() && AI_USAGE.size() == 0);
         assert_eq!(Status::Off.line(&AI_USAGE, false), "Track your AI usage.");
         let mut s = Settings::default();
-        assert!(!s.ai_usage_on(false), "no Pro: no AI tab");
-        assert!(s.ai_usage_on(true), "Pro is the switch");
+        assert!(s.ai_usage_on(), "AI is available without Pro");
         s.set_addon(AI_USAGE.id, false);
-        assert!(!s.ai_usage_on(true), "switched off by hand: stays off");
+        assert!(!s.ai_usage_on(), "switched off by hand: stays off");
         s.set_addon(AI_USAGE.id, true);
-        assert!(s.ai_usage_on(true) && !s.ai_usage_on(false));
+        assert!(s.ai_usage_on());
     }
 
     #[test]
@@ -651,7 +645,7 @@ mod tests {
 
     #[test]
     fn add_ons_are_listed_in_order_each_with_its_own_id() {
-        // The Add-ons page's order: the free ones, then Studio Pro's.
+        // The Add-ons page's stable order.
         let ids: Vec<&str> = ALL.iter().map(|a| a.id).collect();
         assert_eq!(ids, ["sholat", "ja", "script", "system", "health", "stocks", "caffeine", "recorder", "ai", "notes", "ielts", "downloader"]);
         for (i, a) in ALL.iter().enumerate() {

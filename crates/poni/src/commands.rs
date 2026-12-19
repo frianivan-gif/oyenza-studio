@@ -75,6 +75,23 @@ pub enum OyenzaCmd {
     AccountOpened,
 }
 
+/// Direct calendar providers used by the Windows Today page.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalendarProvider {
+    Google,
+    Outlook,
+}
+
+/// Requests for the direct calendar worker (`services::calendar`).
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalendarCmd {
+    Connect(CalendarProvider),
+    Disconnect(CalendarProvider),
+    Refresh,
+}
+
 /// Requests for Notifications (`services::notifications`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyCmd {
@@ -239,6 +256,8 @@ pub enum Command {
     Phone(PhoneCmd),
     Pair(PairCmd),
     Oyenza(OyenzaCmd),
+    #[cfg(windows)]
+    Calendar(CalendarCmd),
     Ielts(IeltsCmd),
     Notes(NotesCmd),
     /// Get one of Prayer times' online city files ("ed", "near/55_-5"; the

@@ -1,17 +1,12 @@
 //! Today page: your days at a glance.
 //!
-//! Signed in to Oyenza, with Google Calendar or Gmail switched on for it in
-//! oyenza.app (`poni_core::agenda`): on the left the date, the apps it reads
-//! (one switched off shows dimmed) and five weeks from this Monday, with a dot
-//! under each date for what's on it (a calendar event, a flight from Gmail, a
-//! bill due); on the right the schedule from now on: the meeting on now (or
-//! next, within the hour) with Join, the rest of today, then each date that
-//! holds something, to the end of the five weeks. The list scrolls with the
-//! wheel or trackpad and the grid rings the date at its top; clicking a date
-//! starts the list there, clicking an event opens it in Google Calendar. An
-//! app switched off, not connected or not loading says so on today's first
-//! lines, with the way to fix it; so do weeks the person hasn't agreed to in
-//! oyenza.app yet.
+//! On Windows, Google Calendar, Gmail flights, and Outlook Calendar connect
+//! directly through their own OAuth providers. On the left are the date, the
+//! provider marks, and five weeks from this Monday; on the right is the merged
+//! schedule from now on. The Mac renderer keeps its legacy Oyenza-backed path.
+//! Clicking a date starts the list there and clicking an event opens its own
+//! provider page. A provider that is disconnected or not loading says so with
+//! the way to fix it.
 //!
 //! Otherwise the same date and weeks (without dots), and beside them one card:
 //! sign in (signed out), pick the apps in oyenza.app (none switched on),
@@ -22,15 +17,23 @@
 //! shows it.
 //!
 //! Stats are sampled once a second by the app only while the tiles show; the
-//! days are asked for by the Oyenza worker only while this page is open. The
-//! page itself never asks for continuous frames: "48 min left" and what's
-//! still to come move once a minute, and the list jumps to where it scrolls.
+//! direct calendar worker (Windows) or legacy Oyenza worker (Mac) only asks
+//! for data while this page is open. The page itself never asks for continuous
+//! frames: "48 min left" and what's still to come move once a minute, and the
+//! list jumps to where it scrolls.
 
-use crate::commands::{Command, OyenzaCmd};
+#[cfg(windows)]
+use crate::commands::{CalendarCmd, CalendarProvider};
+use crate::commands::Command;
+#[cfg(target_os = "macos")]
+use crate::commands::OyenzaCmd;
 use crate::gfx::{Image, TextStyle, Weight};
 use crate::icons::Icon;
+#[cfg(target_os = "macos")]
 use crate::pages::PageKind;
-use crate::state::{AgendaState, AppState, OyenzaLink, PowerState, SysStats};
+use crate::state::{AgendaState, AppState, PowerState, SysStats};
+#[cfg(target_os = "macos")]
+use crate::state::OyenzaLink;
 use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_SMALL};
 use poni_core::agenda::{self, Answer, Mark, Source, Sources, Weeks};
 use poni_core::datetime::{civil_from_days, days_from_civil, fmt_clock, weekday_from_days, LocalDateTime, MONTH_SHORT, WEEKDAY_SHORT};
@@ -71,10 +74,12 @@ const INITIALS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 
 /// Where oyenza.app switches the apps on and agrees to the weeks (Connected
 /// apps › Oyenza Studio), opened at Studio's switches.
+#[cfg(target_os = "macos")]
 const APPS_URL: &str = "https://oyenza.app/settings/integrations?show=studio";
 
 /// [`APPS_URL`] naming the app asked for: connected there, it switches on for
 /// Studio by itself.
+#[cfg(target_os = "macos")]
 fn apps_url(app: Option<Mark>) -> String {
     match app {
         Some(Mark::Calendar) => format!("{APPS_URL}&app=googlecalendar"),
@@ -125,6 +130,27 @@ enum Ask {
     Failed,
 }
 
+#[cfg(windows)]
+fn side(st: &AppState) -> Side {
+    let c = &st.calendar;
+    if c.google.connecting || c.outlook.connecting {
+        return Side::Card(Ask::Code);
+    }
+    if !c.any_connected() {
+        return if c.google.error.is_some() || c.outlook.error.is_some() {
+            Side::Card(Ask::Failed)
+        } else {
+            Side::Card(Ask::SignIn)
+        };
+    }
+    match (&c.agenda, c.agenda_state) {
+        (Some(a), _) if a.day == st.day_key() => a.apps.any_on().then_some(Side::Day).unwrap_or(Side::Card(Ask::NoApps)),
+        (_, AgendaState::Failed) => Side::Card(Ask::Failed),
+        _ => Side::Card(Ask::Waiting),
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn side(st: &AppState) -> Side {
     match st.oyenza.link {
         OyenzaLink::Off => Side::Card(Ask::SignIn),
@@ -184,8 +210,63 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
 
 // ------------------------------------------------------------------ the card
 
-/// The card beside the weeks: the apps' logos, a title, a line, and a button.
-/// Heights are measured, so a wider font wraps instead of clipping.
+/// The direct-provider card beside the weeks.
+#[cfg(windows)]
+fn draw_ask(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f32)>, ask: Ask) {
+    if r.w < 120.0 {
+        return;
+    }
+    super::card::fill_box(ui, card, r, TILE_RADIUS, palette::SURFACE);
+    let inner = r.inset(16.0, 16.0);
+    let failure = st.calendar.google.error.as_deref().or(st.calendar.outlook.error.as_deref());
+    let (title, body) = match ask {
+        Ask::SignIn => ("Connect your calendars", "Sync Google Calendar, Gmail flights, and Outlook directly to Today."),
+        Ask::Code => ("Finish connecting", "Approve the sign-in in your browser, then your days show here."),
+        Ask::Waiting => ("Getting your calendarsâ€¦", "From Google Calendar, Gmail, and Outlook."),
+        Ask::Failed => ("Couldn’t get your calendars", failure.unwrap_or("Check the connection, then try again.")),
+        Ask::NoApps => ("Connect your calendars", "Choose Google or Outlook to start."),
+    };
+    let mut y = inner.y;
+    if matches!(ask, Ask::SignIn | Ask::Code | Ask::NoApps | Ask::Failed) && !st.calendar.any_connected() {
+        let mut x = inner.x;
+        for m in [Mark::Calendar, Mark::Gmail, Mark::Outlook] {
+            draw_logo(ui, m, Rect::new(x, y, 28.0, 28.0), 7.0);
+            x += 34.0;
+        }
+        y += 38.0;
+    }
+    let title_st = TextStyle::headline().wrap().top();
+    let body_st = TextStyle::footnote().color(palette::TEXT_DIM).wrap().top();
+    let (_, title_h) = ui.c.measure(title, &title_st, inner.w);
+    let (_, body_h) = ui.c.measure(body, &body_st, inner.w);
+    ui.c.text(title, Rect::new(inner.x, y, inner.w, title_h + 1.0), &title_st);
+    y += title_h + 3.0;
+    ui.c.text(body, Rect::new(inner.x, y, inner.w, body_h + 1.0), &body_st);
+    y += body_h + 10.0;
+    let by = (inner.bottom() - PILL_SMALL).max(y);
+    let connect = matches!(ask, Ask::SignIn | Ask::NoApps) || (matches!(ask, Ask::Failed) && !st.calendar.any_connected());
+    if connect {
+        let gap = 6.0;
+        let bw = ((inner.w - gap) / 2.0).max(1.0);
+        let google = Rect::new(inner.x, by, bw, PILL_SMALL);
+        let outlook = Rect::new(inner.x + bw + gap, by, bw, PILL_SMALL);
+        if ui.pill(wid("today.connect.google"), google, "Connect Google", None, PillStyle::Primary(palette::ORANGE)).clicked {
+            st.cmd(Command::Calendar(CalendarCmd::Connect(CalendarProvider::Google)));
+        }
+        if ui.pill(wid("today.connect.outlook"), outlook, "Connect Outlook", None, PillStyle::Utility).clicked {
+            st.cmd(Command::Calendar(CalendarCmd::Connect(CalendarProvider::Outlook)));
+        }
+    } else if matches!(ask, Ask::Failed) {
+        let w = ui.pill_width("Try again", false, true).min(inner.w);
+        if ui.pill(wid("today.calendar.retry"), Rect::new(inner.x, by, w, PILL_SMALL), "Try again", None, PillStyle::Utility).clicked {
+            st.cmd(Command::Calendar(CalendarCmd::Refresh));
+        }
+    }
+}
+
+/// The legacy Oyenza card remains for the Mac renderer until its provider
+/// migration.
+#[cfg(target_os = "macos")]
 fn draw_ask(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f32)>, ask: Ask) {
     if r.w < 120.0 {
         return;
@@ -250,7 +331,7 @@ fn draw_ask(ui: &mut Ui, st: &mut AppState, r: Rect, card: Option<(Rect, f32)>, 
 /// Monday: today filled, a dot under each date for what's on it, and the date
 /// at the top of the list ringed. With the days, a date from today to the last
 /// one the answer speaks for can be clicked: returns the one clicked.
-fn draw_weeks_grid(ui: &mut Ui, st: &AppState, r: Rect, days: Option<(&Weeks, Sources)>, ring: Option<i64>) -> Option<i64> {
+fn draw_weeks_grid(ui: &mut Ui, st: &mut AppState, r: Rect, days: Option<(&Weeks, Sources)>, ring: Option<i64>) -> Option<i64> {
     let t = st.local;
     if !valid_date(&t) {
         return None;
@@ -263,10 +344,33 @@ fn draw_weeks_grid(ui: &mut Ui, st: &AppState, r: Rect, days: Option<(&Weeks, So
     if let Some((_, apps)) = days {
         // The apps it reads, at the top right; one switched off for Studio, dimmed.
         let mut x = r.right() - LOGO;
-        for (m, s) in [(Mark::Gmail, apps.gmail), (Mark::Calendar, apps.googlecalendar)] {
+        #[cfg(windows)]
+        let providers = [(Mark::Outlook, apps.outlook), (Mark::Gmail, apps.gmail), (Mark::Calendar, apps.googlecalendar)];
+        #[cfg(target_os = "macos")]
+        let providers = [(Mark::Gmail, apps.gmail), (Mark::Calendar, apps.googlecalendar)];
+        for (m, s) in providers {
             if let Some(img) = logo(m) {
                 let lr = Rect::new(x, r.y + 1.0, LOGO, LOGO);
                 ui.c.with_alpha(if s == Source::Off { 0.35 } else { 1.0 }, |c| c.image(&img, lr, 3.5));
+            } else if m == Mark::Outlook {
+                let lr = Rect::new(x, r.y + 1.0, LOGO, LOGO);
+                let alpha = if s == Source::Off { 0.35 } else { 1.0 };
+                ui.c.with_alpha(alpha, |c| {
+                    c.fill_rrect(lr, 3.0, Color::hex(0x0078D4));
+                    c.text("O", lr, &TextStyle::caption().weight(Weight::Bold).center().color(Color::white(0.95)));
+                });
+            }
+            #[cfg(windows)]
+            if s != Source::Off {
+                let lr = Rect::new(x, r.y + 1.0, LOGO, LOGO);
+                if ui.button(wid_n("today.provider", x as u64), lr).clicked {
+                    let provider = match m {
+                        Mark::Outlook => CalendarProvider::Outlook,
+                        Mark::Calendar | Mark::Gmail => CalendarProvider::Google,
+                        Mark::Bill => continue,
+                    };
+                    st.cmd(Command::Calendar(CalendarCmd::Disconnect(provider)));
+                }
             }
             x -= LOGO + 5.0;
         }
@@ -377,6 +481,28 @@ struct Placed {
 }
 
 /// What today's first lines say about the apps.
+#[cfg(windows)]
+fn notices(a: &Answer) -> Vec<Notice> {
+    let mut out = Vec::new();
+    match a.apps.googlecalendar {
+        Source::NotConnected => out.push(Notice::Connect(Mark::Calendar)),
+        Source::Failed | Source::Other => out.push(Notice::Failed(Mark::Calendar)),
+        Source::On | Source::Off => {}
+    }
+    match a.apps.gmail {
+        Source::NotConnected => out.push(Notice::Connect(Mark::Gmail)),
+        Source::Failed | Source::Other => out.push(Notice::Failed(Mark::Gmail)),
+        Source::On | Source::Off => {}
+    }
+    match a.apps.outlook {
+        Source::NotConnected => out.push(Notice::Connect(Mark::Outlook)),
+        Source::Failed | Source::Other => out.push(Notice::Failed(Mark::Outlook)),
+        Source::On | Source::Off => {}
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
 fn notices(a: &Answer) -> Vec<Notice> {
     let mut out = Vec::new();
     match a.apps.googlecalendar {
@@ -403,7 +529,7 @@ fn lay_out(w: &Weeks, a: &Answer) -> Vec<Placed> {
         out.push(Placed { y: *y, h, day, line });
         *y += h;
     };
-    let calendar_on = a.apps.googlecalendar == Source::On;
+    let calendar_on = a.apps.googlecalendar != Source::Off || a.apps.outlook != Source::Off;
     for (i, d) in w.days.iter().enumerate() {
         put(&mut y, HEAD_H, d.day, Line::Head);
         if d.day == w.today {
@@ -448,9 +574,30 @@ fn top_day(lines: &[Placed], scroll: f32) -> Option<i64> {
     lines.iter().rev().find(|l| l.line == Line::Head && l.y <= scroll + 0.5).map(|l| l.day)
 }
 
+#[cfg(windows)]
+fn today_answer(st: &AppState) -> Option<Answer> {
+    st.calendar.agenda.clone()
+}
+
+#[cfg(target_os = "macos")]
+fn today_answer(st: &AppState) -> Option<Answer> {
+    st.oyenza.agenda.clone()
+}
+
+#[cfg(windows)]
+fn today_weeks(st: &AppState, answer: &Answer, now_min: i32) -> Weeks {
+    agenda::weeks(answer, &[], "", &st.day_key(), now_min, false, st.ui.today_pick)
+}
+
+#[cfg(target_os = "macos")]
+fn today_weeks(st: &AppState, answer: &Answer, now_min: i32) -> Weeks {
+    let show = st.settings.oyenza_show_amounts || st.oyenza.reveal;
+    agenda::weeks(answer, &st.oyenza.bills, &st.oyenza.bills_today, &st.day_key(), now_min, show, st.ui.today_pick)
+}
+
 /// The weeks on the left, the list on the right.
 fn draw_days(ui: &mut Ui, st: &mut AppState, left: Rect, list: Rect, compact: bool) {
-    let Some(answer) = st.oyenza.agenda.clone() else { return };
+    let Some(answer) = today_answer(st) else { return };
     // Opened again after a while: from today (a jump just asked for, by a click or a self-test, goes ahead).
     if !st.ui.today_jump && st.now - st.ui.today_drawn > STALE_S {
         st.ui.today_scroll = 0.0;
@@ -458,9 +605,8 @@ fn draw_days(ui: &mut Ui, st: &mut AppState, left: Rect, list: Rect, compact: bo
         st.ui.today_jump = false;
     }
     st.ui.today_drawn = st.now;
-    let show = st.settings.oyenza_show_amounts || st.oyenza.reveal;
     let now_min = st.local.hour as i32 * 60 + st.local.minute as i32;
-    let w = agenda::weeks(&answer, &st.oyenza.bills, &st.oyenza.bills_today, &st.day_key(), now_min, show, st.ui.today_pick);
+    let w = today_weeks(st, &answer, now_min);
     let lines = lay_out(&w, &answer);
     let max = max_scroll(&lines, st.ui.today_pick);
     if std::mem::take(&mut st.ui.today_jump) {
@@ -542,6 +688,15 @@ fn draw_head(ui: &mut Ui, st: &AppState, r: Rect, day: i64, today: i64) {
 }
 
 /// "Updated 10:10", or "Offline" (in orange) when the last ask failed.
+#[cfg(windows)]
+fn day_status(st: &AppState) -> (String, bool) {
+    if st.calendar.agenda_state == AgendaState::Failed {
+        return ("Offline".into(), true);
+    }
+    (st.calendar.agenda_unix.map(|at| super::health::updated_text(st, at)).unwrap_or_default(), false)
+}
+
+#[cfg(target_os = "macos")]
 fn day_status(st: &AppState) -> (String, bool) {
     if st.oyenza.agenda_state == AgendaState::Failed {
         return ("Offline".into(), true);
@@ -550,6 +705,37 @@ fn day_status(st: &AppState) -> (String, bool) {
 }
 
 /// A line that says what's wrong, with the way to fix it on its right.
+#[cfg(windows)]
+fn draw_notice(ui: &mut Ui, st: &mut AppState, r: Rect, n: Notice, i: usize, whole: bool) {
+    let (mark, text, label, icon, style, cmd) = match n {
+        Notice::CalendarOff => (Some(Mark::Calendar), "Google Calendar is off", "Connect", None, PillStyle::Primary(palette::ORANGE), Command::Calendar(CalendarCmd::Connect(CalendarProvider::Google))),
+        Notice::Connect(Mark::Calendar) => (Some(Mark::Calendar), "Connect Google Calendar", "Connect", None, PillStyle::Primary(palette::ORANGE), Command::Calendar(CalendarCmd::Connect(CalendarProvider::Google))),
+        Notice::Connect(Mark::Gmail) => (Some(Mark::Gmail), "Connect Gmail through Google", "Connect", None, PillStyle::Primary(palette::ORANGE), Command::Calendar(CalendarCmd::Connect(CalendarProvider::Google))),
+        Notice::Connect(Mark::Outlook) => (Some(Mark::Outlook), "Connect Outlook Calendar", "Connect", None, PillStyle::Primary(palette::ORANGE), Command::Calendar(CalendarCmd::Connect(CalendarProvider::Outlook))),
+        Notice::Failed(Mark::Calendar) => (Some(Mark::Calendar), "Google Calendar didn’t load", "Try again", None, PillStyle::Utility, Command::Calendar(CalendarCmd::Refresh)),
+        Notice::Failed(Mark::Gmail) => (Some(Mark::Gmail), "Gmail didn’t load", "Try again", None, PillStyle::Utility, Command::Calendar(CalendarCmd::Refresh)),
+        Notice::Failed(Mark::Outlook) => (Some(Mark::Outlook), "Outlook didn’t load", "Try again", None, PillStyle::Utility, Command::Calendar(CalendarCmd::Refresh)),
+        Notice::Weeks => (None, "Your next five weeks can show here too", "Try again", None, PillStyle::Utility, Command::Calendar(CalendarCmd::Refresh)),
+        Notice::Failed(Mark::Bill) | Notice::Connect(Mark::Bill) => (None, "Calendar data needs attention", "Try again", None, PillStyle::Utility, Command::Calendar(CalendarCmd::Refresh)),
+    };
+    let mut x = r.x + ROW_INSET;
+    if let Some(img) = mark.and_then(logo) {
+        let lr = Rect::new(x, r.center().y - MARK / 2.0, MARK, MARK);
+        ui.c.image(&img, lr, 4.0);
+        x += MARK + 8.0;
+    } else if mark == Some(Mark::Outlook) {
+        draw_logo(ui, Mark::Outlook, Rect::new(x, r.center().y - MARK / 2.0, MARK, MARK), 4.0);
+        x += MARK + 8.0;
+    }
+    let pill_w = ui.pill_width(label, icon.is_some(), true);
+    let pill = Rect::new(r.right() - ROW_INSET - pill_w, r.center().y - PILL_SMALL / 2.0, pill_w, PILL_SMALL);
+    ui.c.text(text, Rect::new(x, r.y, (pill.x - 10.0 - x).max(0.0), r.h), &TextStyle::body());
+    if whole && ui.pill(wid_n("today.notice", i as u64), pill, label, icon, style).clicked {
+        st.cmd(cmd);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn draw_notice(ui: &mut Ui, st: &mut AppState, r: Rect, n: Notice, i: usize, whole: bool) {
     let open = |app: Option<Mark>| Command::OpenUrl(apps_url(app));
     let (mark, text, label, icon, style, cmd) = match n {
@@ -578,7 +764,7 @@ fn draw_notice(ui: &mut Ui, st: &mut AppState, r: Rect, n: Notice, i: usize, who
 }
 
 /// The meeting on now (or next): when, how long, its title, where, and Join.
-/// The card itself opens the event in Google Calendar.
+/// The card itself opens the event in its source calendar.
 fn draw_focus(ui: &mut Ui, st: &mut AppState, r: Rect, f: &agenda::Focus, hit: Option<Rect>, whole: bool) {
     let link = f.link.clone().filter(|l| agenda::open_ok(l));
     let mut hovered = false;
@@ -602,9 +788,7 @@ fn draw_focus(ui: &mut Ui, st: &mut AppState, r: Rect, f: &agenda::Focus, hit: O
     ui.c.text(&line, Rect::new(x + tag_w, r.y + 8.0, (w - tag_w).max(0.0), 15.0), &TextStyle::caption().tabular().color(palette::TEXT_DIM));
     ui.c.text(&f.title, Rect::new(x, r.y + 23.0, w, 21.0), &TextStyle::headline());
     if let Some(place) = &f.place {
-        if let Some(img) = logo(Mark::Calendar) {
-            ui.c.image(&img, Rect::new(x, r.y + 47.0, 14.0, 14.0), 3.5);
-        }
+        draw_logo(ui, f.mark, Rect::new(x, r.y + 47.0, 14.0, 14.0), 3.5);
         ui.c.text(place, Rect::new(x + 19.0, r.y + 44.0, (w - 19.0).max(0.0), 20.0), &TextStyle::footnote().color(palette::TEXT_DIM));
     }
     if let Some(join) = &f.join {
@@ -629,9 +813,7 @@ fn draw_row(ui: &mut Ui, r: Rect, row: &agenda::Row, hovered: bool) {
             ui.c.icon(Icon::Card, Rect::from_center(mark.center(), 11.0, 11.0), palette::ORANGE);
         }
         m => {
-            if let Some(img) = logo(m) {
-                ui.c.image(&img, mark, 4.0);
-            }
+            draw_logo(ui, m, mark, 4.0);
         }
     }
     let detail_st = TextStyle::footnote().tabular().color(palette::TEXT_DIM).right();
@@ -683,9 +865,19 @@ fn logo(m: Mark) -> Option<Image> {
     let i = match m {
         Mark::Calendar => 0,
         Mark::Gmail => 1,
+        Mark::Outlook => return None,
         Mark::Bill => return None,
     };
     LOGOS.with(|l| l.borrow_mut().get_or_insert_with(|| [decode(CALENDAR_PNG), decode(GMAIL_PNG)])[i].clone())
+}
+
+fn draw_logo(ui: &mut Ui, mark: Mark, r: Rect, radius: f32) {
+    if let Some(img) = logo(mark) {
+        ui.c.image(&img, r, radius);
+    } else if mark == Mark::Outlook {
+        ui.c.fill_rrect(r, radius, Color::hex(0x0078D4));
+        ui.c.text("O", r, &TextStyle::caption().weight(Weight::Bold).center().color(Color::white(0.95)));
+    }
 }
 
 #[cfg(windows)]
@@ -966,6 +1158,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn studio_links_name_the_app_asked_for() {
         assert_eq!(apps_url(Some(Mark::Calendar)), "https://oyenza.app/settings/integrations?show=studio&app=googlecalendar");
         assert_eq!(apps_url(Some(Mark::Gmail)), "https://oyenza.app/settings/integrations?show=studio&app=gmail");

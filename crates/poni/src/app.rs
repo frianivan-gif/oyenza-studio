@@ -3,8 +3,8 @@
 
 use crate::activities::{self, Mode};
 use crate::clock;
-use crate::commands::{Command, MediaCmd, NotifyCmd, OyenzaCmd, PairCmd, PhoneCmd, UsageCmd};
-use crate::events::{AppEvent, AppleMusicStatus, EventSink, OyenzaEvent, SendHwnd, WM_APP_APPBAR, WM_APP_EVENT, WM_APP_FRAME, WM_APP_TRAY};
+use crate::commands::{CalendarCmd, CalendarProvider, Command, MediaCmd, NotifyCmd, OyenzaCmd, PairCmd, PhoneCmd, UsageCmd};
+use crate::events::{AppEvent, AppleMusicStatus, CalendarEvent, EventSink, OyenzaEvent, SendHwnd, WM_APP_APPBAR, WM_APP_EVENT, WM_APP_FRAME, WM_APP_TRAY};
 use crate::gfx::{px_rect, px_union, scale_about, union_rect, Canvas, Gfx, HitMask};
 use crate::icons::Icon;
 use crate::island::{Geom, Island, SHOULDER};
@@ -469,7 +469,7 @@ pub struct App {
     oyenza_watch: bool,
     /// The Stocks page was on screen at the last look (`set_stocks_watch`).
     stocks_open: bool,
-    /// The Today page is on screen: the worker asks for the day (`services::oyenza`).
+    /// The Today page is on screen: the direct calendar worker may refresh.
     today_watch: bool,
     /// What the AI tab's worker was last told (`set_usage_watch`).
     usage_watch: services::usage::Watch,
@@ -1485,6 +1485,7 @@ impl App {
                 let p = services::power::query();
                 self.on_event(AppEvent::Power(p));
                 self.tell_oyenza_activity();
+                self.tell_calendar_activity();
                 self.tell_sysmon_rest();
                 self.set_stocks_watch();
                 self.set_usage_watch();
@@ -1499,6 +1500,7 @@ impl App {
                     _ => {}
                 }
                 self.tell_oyenza_activity();
+                self.tell_calendar_activity();
                 self.tell_sysmon_rest();
                 self.set_stocks_watch();
                 self.set_usage_watch();
@@ -1990,7 +1992,6 @@ impl App {
             on_ac: p.on_ac || !p.has_battery,
             saver: p.saver,
             watching: self.oyenza_watch,
-            today: self.today_watch,
             health: self.st.health_on(),
         }
     }
@@ -2003,11 +2004,12 @@ impl App {
         }
     }
 
-    /// The Today page came on screen or went: the worker asks for the day only meanwhile.
+    /// The Today page came on screen or went: direct calendar sync is active only meanwhile.
     fn set_today_watch(&mut self, on: bool) {
         if on != self.today_watch {
             self.today_watch = on;
             self.tell_oyenza_activity();
+            self.tell_calendar_activity();
         }
     }
 
@@ -2033,10 +2035,90 @@ impl App {
         }
     }
 
+    fn calendar_activity(&self) -> services::calendar::Activity {
+        services::calendar::Activity { open: self.today_watch, in_use: !self.locked && !self.display_off, saver: self.st.power.saver }
+    }
+
+    fn tell_calendar_activity(&self) {
+        if let Some(s) = self.services.as_ref() {
+            s.calendar_watch(self.calendar_activity());
+        }
+    }
+
     fn oyenza(&self, c: OyenzaCmd) {
         if let Some(s) = self.services.as_ref() {
             s.oyenza(c);
         }
+    }
+
+    fn calendar(&self, c: CalendarCmd) {
+        if let Some(s) = self.services.as_ref() {
+            s.calendar_watch(self.calendar_activity());
+            s.calendar_cmd(c);
+        }
+    }
+
+    fn calendar_provider(&mut self, provider: CalendarProvider) -> &mut crate::state::CalendarProviderState {
+        match provider {
+            CalendarProvider::Google => &mut self.st.calendar.google,
+            CalendarProvider::Outlook => &mut self.st.calendar.outlook,
+        }
+    }
+
+    fn on_calendar(&mut self, ev: CalendarEvent) {
+        match ev {
+            CalendarEvent::Restored { provider } | CalendarEvent::Connected { provider } => {
+                let state = self.calendar_provider(provider);
+                state.connected = true;
+                state.connecting = false;
+                state.error = None;
+            }
+            CalendarEvent::Connecting { provider } => {
+                let state = self.calendar_provider(provider);
+                state.connecting = true;
+                state.error = None;
+            }
+            CalendarEvent::AuthFailed { provider, detail } => {
+                {
+                    let state = self.calendar_provider(provider);
+                    state.connecting = false;
+                    state.error = Some(detail);
+                }
+                if self.st.calendar.agenda.is_none() {
+                    self.st.calendar.agenda_state = crate::state::AgendaState::Failed;
+                }
+            }
+            CalendarEvent::Disconnected { provider } => {
+                let state = self.calendar_provider(provider);
+                state.connected = false;
+                state.connecting = false;
+                state.error = None;
+            }
+            CalendarEvent::Data { answer, at } => {
+                self.st.calendar.agenda = Some(answer.clone());
+                self.st.calendar.agenda_unix = Some(at);
+                self.st.calendar.agenda_state = crate::state::AgendaState::Ready;
+                let google_ok = answer.apps.googlecalendar == poni_core::agenda::Source::On
+                    && answer.apps.gmail != poni_core::agenda::Source::Failed
+                    && answer.apps.gmail != poni_core::agenda::Source::Other;
+                let gmail_ok = answer.apps.gmail == poni_core::agenda::Source::On
+                    && answer.apps.googlecalendar != poni_core::agenda::Source::Failed
+                    && answer.apps.googlecalendar != poni_core::agenda::Source::Other;
+                if google_ok || gmail_ok {
+                    self.st.calendar.google.error = None;
+                }
+                if answer.apps.outlook == poni_core::agenda::Source::On {
+                    self.st.calendar.outlook.error = None;
+                }
+            }
+            CalendarEvent::Failed { provider, detail } => {
+                self.calendar_provider(provider).error = Some(detail);
+                if self.st.calendar.agenda.is_none() {
+                    self.st.calendar.agenda_state = crate::state::AgendaState::Failed;
+                }
+            }
+        }
+        self.request_frame();
     }
 
     fn on_oyenza(&mut self, ev: OyenzaEvent) {
@@ -2108,17 +2190,6 @@ impl App {
                 self.st.oyenza.updated_unix = Some(self.st.unix);
                 self.remind_bills(&day);
             }
-            OyenzaEvent::Day(day) => {
-                let o = &mut self.st.oyenza;
-                o.agenda = Some(day);
-                o.agenda_unix = Some(self.st.unix);
-                o.agenda_state = crate::state::AgendaState::Ready;
-            }
-            OyenzaEvent::DayUnavailable => {
-                self.st.oyenza.agenda = None;
-                self.st.oyenza.agenda_state = crate::state::AgendaState::Unavailable;
-            }
-            OyenzaEvent::DayFailed => self.st.oyenza.agenda_state = crate::state::AgendaState::Failed,
             OyenzaEvent::Pro { pro, until } => self.st.set_pro(pro, until),
             // Steps asked for before Health was switched off stay out.
             OyenzaEvent::Health(next) if self.st.health_on() => {
@@ -2167,9 +2238,10 @@ impl App {
         }
     }
 
-    /// Signed in (at start, or just now) with AI usage or the Downloader on:
-    /// whether the account has Studio Pro, now, so their tabs don't wait for
-    /// the Add-ons page to open (`pages::addons::pro_wanted`).
+    /// Signed in (at start, or just now) with a Pro add-on on: whether the
+    /// account has Studio Pro, now, so its page doesn't wait for Add-ons to
+    /// open (`pages::addons::pro_wanted`). AI usage and the Downloader are
+    /// free and don't trigger this check.
     fn ask_pro(&self) {
         if pages::addons::pro_wanted(&self.st) {
             self.oyenza(OyenzaCmd::CheckPro);
@@ -2186,15 +2258,11 @@ impl App {
         }
     }
 
-    /// Studio Pro came, or went (the server's word, or signing out): the
-    /// Downloader's downloads stop as it goes, and its files come with it
-    /// (`Services::set_pro`). Its tab follows by itself (`downloader_on`), and
-    /// its page on screen leaves for Add-ons.
+    /// Studio Pro came, or went (the server's word, or signing out): Pro
+    /// add-on file handling follows it (`Services::set_pro`). AI usage and
+    /// the Downloader remain available without Pro.
     fn pro_changed(&mut self) {
         let pro = self.st.studio_pro() == Some(true);
-        if !pro && !poni_core::addons::LOCAL_FEATURES_OPEN {
-            self.downloads_off();
-        }
         if let Some(s) = self.services.as_ref() {
             s.set_pro(pro);
         }
@@ -2506,7 +2574,7 @@ impl App {
         // What the Settings window shows that a service reports.
         let shown = matches!(
             ev,
-            AppEvent::Autostart(_) | AppEvent::Update(_) | AppEvent::Oyenza(_) | AppEvent::Addon { .. } | AppEvent::Usage(_) | AppEvent::Located(_) | AppEvent::Notify(_)
+            AppEvent::Autostart(_) | AppEvent::Update(_) | AppEvent::Oyenza(_) | AppEvent::Calendar(_) | AppEvent::Addon { .. } | AppEvent::Usage(_) | AppEvent::Located(_) | AppEvent::Notify(_)
         );
         if let Some(w) = self.settings_win.as_mut().filter(|_| shown) {
             w.view.dirty = true;
@@ -2710,6 +2778,7 @@ impl App {
             AppEvent::Phone(e) => self.on_phone(e),
             AppEvent::Paired(e) => self.on_paired(e),
             AppEvent::Oyenza(ev) => self.on_oyenza(ev),
+            AppEvent::Calendar(ev) => self.on_calendar(ev),
             AppEvent::Autostart(on) => self.st.ui.autostart = Some(on),
             AppEvent::Addon { id, status } => {
                 // A late report from before a switch-off doesn't bring it back.
@@ -2845,7 +2914,7 @@ impl App {
                 self.oyenza(OyenzaCmd::RefreshHealth);
             } else if self.st.page == PageKind::Notifications {
                 self.notify_cmd(NotifyCmd::Check);
-            } else if matches!(self.st.page, PageKind::Notes | PageKind::Ielts | PageKind::Addons | PageKind::Ai) {
+            } else if matches!(self.st.page, PageKind::Notes | PageKind::Ielts | PageKind::Addons) {
                 self.oyenza(OyenzaCmd::CheckPro);
             }
         }
@@ -4819,7 +4888,7 @@ impl App {
                 self.oyenza(OyenzaCmd::RefreshHealth);
             } else if p == PageKind::Notifications {
                 self.notify_cmd(NotifyCmd::Check);
-            } else if matches!(p, PageKind::Notes | PageKind::Ielts | PageKind::Addons | PageKind::Ai) {
+            } else if matches!(p, PageKind::Notes | PageKind::Ielts | PageKind::Addons) {
                 self.oyenza(OyenzaCmd::CheckPro);
             }
         }
@@ -4939,6 +5008,7 @@ impl App {
                 Command::Phone(c) => self.phone_cmd(c),
                 Command::Pair(c) => self.pair_cmd(c),
                 Command::Oyenza(c) => self.oyenza(c),
+                Command::Calendar(c) => self.calendar(c),
                 Command::Usage(c) => self.usage_cmd(c),
                 Command::Ielts(c) => self.ielts_cmd(c),
                 Command::Notes(c) => self.notes_cmd(c),

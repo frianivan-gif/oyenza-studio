@@ -140,6 +140,18 @@ pub fn oyenza_revoke_path() -> PathBuf {
     cache_dir().join("oyenza-revoke.bin")
 }
 
+/// The direct Google OAuth token, sealed with DPAPI and kept local to this
+/// Windows user and PC.
+pub fn google_calendar_token_path() -> PathBuf {
+    cache_dir().join("google-calendar-token.bin")
+}
+
+/// The direct Microsoft OAuth token, sealed with DPAPI and kept local to this
+/// Windows user and PC.
+pub fn outlook_calendar_token_path() -> PathBuf {
+    cache_dir().join("outlook-calendar-token.bin")
+}
+
 /// A key typed into the AI tab for one service, or the inference.oyenza.com
 /// key (`usage-<name>.bin`), sealed with DPAPI: never roams, and removing the
 /// key or uninstalling deletes it.
