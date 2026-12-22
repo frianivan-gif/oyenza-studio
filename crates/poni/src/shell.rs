@@ -59,6 +59,31 @@ pub fn open(target: &str) {
     });
 }
 
+/// Open a saved Notes Markdown file in Notepad. Notes must work even on
+/// Windows profiles that have no `.md` file association.
+pub fn open_notes(path: &str) {
+    match classify(path) {
+        Ok(Target::Path) => {}
+        Ok(Target::Url) => {
+            crate::pwarn!("open notes refused (not a file-system path): {}", for_log(path));
+            return;
+        }
+        Err(why) => {
+            crate::pwarn!("open notes refused ({why}): {}", for_log(path));
+            return;
+        }
+    }
+    let path = path.to_string();
+    if std::fs::metadata(&path).is_err() {
+        crate::pwarn!("open notes refused (not found): {}", for_log(&path));
+        return;
+    }
+    match std::process::Command::new("notepad.exe").arg(&path).spawn() {
+        Ok(_) => crate::pinfo!("notes: opened saved report in Notepad"),
+        Err(e) => crate::pwarn!("open notes failed (Notepad): {e}"),
+    }
+}
+
 /// Open one of Oyenza Studio Recorder's action links (asynchronously). Only
 /// the shape `poni_core::recorder` builds reaches the shell.
 pub fn open_recorder_link(link: &str) {

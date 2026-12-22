@@ -18,10 +18,10 @@
 //! (a 500 ms device buffer leaves room for a late wake-up). After Stop, a
 //! second thread, `poni-notes-send`, exists only while local Whisper and the
 //! signed-in Codex CLI work: it caches the transcript beside the audio, saves
-//! Markdown in the Documents notes folder and deletes the audio after a
+//! Markdown in `Documents\Meeting Notes` and deletes the audio after a
 //! successful report. The old in-process-server path remains only for the
-//! self-test, where `Job::api` is explicitly supplied; production jobs have
-//! no service key and no HTTP client.
+//! self-test, where `Job::api` is explicitly supplied; production jobs use
+//! the local transcription and report path.
 
 use crate::events::{AppEvent, EventSink};
 #[cfg(target_os = "macos")]
@@ -50,6 +50,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT};
 #[cfg(windows)]
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+#[cfg(windows)]
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 pub(crate) const USER_AGENT: &str = concat!("OyenzaStudio/", env!("CARGO_PKG_VERSION"), " (+https://github.com/lucacadalora/oyenza-studio)");
 /// How long `start` waits for the devices to open.
@@ -75,6 +79,8 @@ const CODEX_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 struct Shared {
     stop: AtomicBool,
+    mic_muted: AtomicBool,
+    pc_muted: AtomicBool,
     /// Live words' way in, while they are on (`services/notes_live.rs`).
     live: std::sync::Mutex<Option<crate::services::notes_live::Feed>>,
     /// f32 bits: 0..1.
@@ -106,7 +112,14 @@ impl Recording {
             crate::pwarn!("notes: no folder for the recording ({e})");
             CaptureIssue::Failed
         })?;
-        let shared = Arc::new(Shared { stop: AtomicBool::new(false), live: Default::default(), mic: AtomicU32::new(0), pc: AtomicU32::new(0) });
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            mic_muted: AtomicBool::new(false),
+            pc_muted: AtomicBool::new(false),
+            live: Default::default(),
+            mic: AtomicU32::new(0),
+            pc: AtomicU32::new(0),
+        });
         let (ready_tx, ready_rx) = mpsc::channel();
         let (worker, folder, sink) = (shared.clone(), dir.clone(), sink.clone());
         let thread = std::thread::Builder::new()
@@ -135,6 +148,16 @@ impl Recording {
     /// The microphone's and the PC's sound's loudness, 0..1.
     pub fn levels(&self) -> (f32, f32) {
         (f32::from_bits(self.shared.mic.load(Ordering::Relaxed)), f32::from_bits(self.shared.pc.load(Ordering::Relaxed)))
+    }
+
+    /// Exclude the microphone from the mixed recording until unmuted.
+    pub fn mute_mic(&self, muted: bool) {
+        self.shared.mic_muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Exclude the computer's sound from the mixed recording until unmuted.
+    pub fn mute_pc(&self, muted: bool) {
+        self.shared.pc_muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn stop(mut self) -> Result<Take, CaptureIssue> {
@@ -325,8 +348,16 @@ fn capture(dir: &Path, shared: &Shared, sink: &EventSink, ready: mpsc::Sender<Re
             let last = shared.stop.load(Ordering::SeqCst);
             mic.read();
             pc.read();
-            mixer.push_mic(&mic.pcm);
-            mixer.push_pc(&pc.pcm);
+            if shared.mic_muted.load(Ordering::Relaxed) {
+                mixer.clear_mic();
+            } else {
+                mixer.push_mic(&mic.pcm);
+            }
+            if shared.pc_muted.load(Ordering::Relaxed) {
+                mixer.clear_pc();
+            } else {
+                mixer.push_pc(&pc.pcm);
+            }
             shared.mic.store(mic.level.to_bits(), Ordering::Relaxed);
             shared.pc.store(pc.level.to_bits(), Ordering::Relaxed);
             track.clear();
@@ -457,6 +488,89 @@ pub struct Job {
     pub live: Option<crate::services::notes_live::LiveWords>,
 }
 
+/// Move existing Markdown notes from the old product folder to the current,
+/// brand-free location. Called only when the Notes page is opened or a report
+/// is saved, so no migration work runs while the app rests.
+pub fn output_dir() -> PathBuf {
+    let out = crate::paths::notes_dir();
+    let Some(old) = crate::paths::legacy_notes_dir() else { return out };
+    let Ok(meta) = fs::symlink_metadata(&old) else { return out };
+    if !meta.file_type().is_dir() {
+        return out;
+    }
+    let Ok(entries) = fs::read_dir(&old) else { return out };
+    let files: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            (entry.file_type().ok()?.is_file() && path.extension()?.to_string_lossy().eq_ignore_ascii_case("md")).then_some(path)
+        })
+        .collect();
+    if files.is_empty() {
+        remove_empty_notes_dir(&old);
+        return out;
+    }
+    if fs::create_dir_all(&out).is_err() {
+        crate::pwarn!("notes: couldn't prepare the new notes folder; old files are still in place");
+        return out;
+    }
+    let (mut moved, mut failed) = (0, 0);
+    for source in files {
+        let Some(name) = source.file_name() else {
+            failed += 1;
+            continue;
+        };
+        let Some(target) = migration_target(&out, name) else {
+            failed += 1;
+            continue;
+        };
+        if fs::rename(&source, target).is_ok() {
+            moved += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    if moved > 0 {
+        crate::pinfo!("notes: moved {moved} saved note(s) to the new folder");
+    }
+    if failed > 0 {
+        crate::pwarn!("notes: {failed} saved note(s) remain in the previous folder");
+    }
+    remove_empty_notes_dir(&old);
+    out
+}
+
+fn migration_target(out: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
+    let original = out.join(name);
+    if is_missing(&original) {
+        return Some(original);
+    }
+    let stem = Path::new(name).file_stem()?.to_string_lossy();
+    for n in 2..=10_000 {
+        let candidate = out.join(format!("{stem} ({n}).md"));
+        if is_missing(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn remove_empty_notes_dir(old: &Path) {
+    let empty = fs::read_dir(old).ok().is_some_and(|mut entries| entries.next().is_none());
+    if empty && fs::remove_dir(old).is_ok() {
+        if let Some(parent) = old.parent() {
+            let parent_empty = fs::read_dir(parent).ok().is_some_and(|mut entries| entries.next().is_none());
+            if parent_empty {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+}
+
 /// The legacy service key (from its sealed file), or the self-test's.
 pub(crate) fn oyenza_key(api: &Option<(String, String)>) -> Option<String> {
     match api {
@@ -491,7 +605,7 @@ pub fn send(mut job: Job, sink: &EventSink) {
     }
 }
 
-/// The local path deliberately has no HTTP client and no service key. The
+/// The local path deliberately has no HTTP client and no Oyenza key. The
 /// recording is transcribed first and cached beside the WAV parts, so a
 /// missing ChatGPT login never makes the person record the meeting again.
 fn local_run(job: &Job, sink: &EventSink) -> Reply {
@@ -576,13 +690,15 @@ fn transcribe(job: &Job, sink: &EventSink) -> Result<Vec<poni_core::notes::Line>
             .arg("-f")
             .arg(part)
             .arg("-l")
-            .arg("auto")
+            .arg(job.lang.code())
             .arg("-oj")
             .arg("-of")
             .arg(&output_base)
             .arg("-np")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW.0);
         if let Some(parent) = cli.parent().filter(|p| !p.as_os_str().is_empty()) {
             command.current_dir(parent);
         }
@@ -654,12 +770,17 @@ fn whisper_cli() -> Option<PathBuf> {
             }
             if zip.is_file() {
                 let _ = fs::create_dir_all(&runtime);
-                let status = ProcessCommand::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force"])
-                    .arg(&zip)
-                    .arg(&runtime)
-                    .status()
-                    .ok()?;
+                let mut command = ProcessCommand::new("powershell.exe");
+                // With `powershell.exe -Command <string>`, later process
+                // arguments aren't exposed through `$args`. Give the paths
+                // to the child explicitly so spaces in the folders are safe.
+                command
+                    .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Expand-Archive -LiteralPath $env:PONI_NOTES_RUNTIME_ZIP -DestinationPath $env:PONI_NOTES_RUNTIME_DIR -Force"])
+                    .env("PONI_NOTES_RUNTIME_ZIP", &zip)
+                    .env("PONI_NOTES_RUNTIME_DIR", &runtime);
+                #[cfg(windows)]
+                command.creation_flags(CREATE_NO_WINDOW.0);
+                let status = command.status().ok()?;
                 if status.success() {
                     if let Some(path) = find_named(&runtime) {
                         return Some(path);
@@ -703,44 +824,23 @@ fn find_on_path() -> Option<PathBuf> {
     None
 }
 
-/// Whether Codex has a usable ChatGPT login. The token is only checked and is
-/// never logged, passed to Whisper, or sent to a server. The status command
-/// covers Codex versions that keep the login in the OS credential store rather
-/// than in `auth.json`.
+/// Whether the Codex CLI can use its ChatGPT sign-in. `login status` also
+/// recognizes credentials kept in the CLI's configured credential store.
 pub fn codex_ready() -> bool {
-    let file_login = codex_auth_path()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|v| v["tokens"]["access_token"].as_str().map(str::to_owned))
-        .is_some_and(|token| !token.trim().is_empty());
-    if file_login {
-        return true;
-    }
     let Some(cli) = codex_cli() else { return false };
-    ProcessCommand::new(cli)
-        .args(["login", "status"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    let mut command = ProcessCommand::new(cli);
+    command.args(["login", "status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW.0);
+    command.spawn().ok().and_then(|child| wait_process(child, Duration::from_secs(5)).ok()).is_some_and(|status| status.success())
 }
 
-/// Check the Notes sign-in without blocking the UI thread. This is a one-shot
-/// check when the Notes page opens, or when the person returns from sign-in;
-/// it deliberately does not poll while the island is idle.
+/// Check sign-in off the UI thread, only when the Notes page opens or asks.
 pub fn check_codex(sink: &EventSink) {
-    let sink = sink.clone();
-    let _ = std::thread::Builder::new().name("poni-notes-auth".into()).spawn(move || {
-        sink.send(AppEvent::NotesCodex(codex_ready()));
-    });
-}
-
-fn codex_auth_path() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("CODEX_HOME").filter(|p| !p.as_os_str().is_empty()) {
-        return Some(PathBuf::from(home).join("auth.json"));
+    let worker_sink = sink.clone();
+    if std::thread::Builder::new().name("poni-codex-status".into()).spawn(move || worker_sink.send(AppEvent::NotesCodex(codex_ready()))).is_err() {
+        sink.send(AppEvent::NotesCodex(false));
     }
-    let home = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { std::env::var_os("HOME") }?;
-    Some(PathBuf::from(home).join(".codex").join("auth.json"))
 }
 
 fn codex_cli() -> Option<PathBuf> {
@@ -768,7 +868,12 @@ fn write_report(job: &Job, transcript: &[poni_core::notes::Line]) -> Result<poni
     let report_path = work.join("report.json");
     fs::write(&schema_path, serde_json::to_vec(&report_schema()).map_err(|_| Problem::ChatGptFailed)?).map_err(|_| Problem::ChatGptFailed)?;
     let mut prompt = String::from("Create a factual meeting report from the transcript below. Return only JSON matching the supplied schema.\n\n");
-    prompt.push_str("Use the meeting's language. If the language is unclear, use Indonesian. Do not invent decisions, people, owners, dates, or deadlines; use empty arrays or strings when the transcript does not support them. Keep the title concise, summary useful, and action items concrete.\n\nTranscript:\n");
+    prompt.push_str(concat!(
+        "Write the title, summary, decisions, action items, topics, and lang field in Indonesian, regardless of the language spoken in the meeting. ",
+        "Keep people's names, company and product names, and technical terms unchanged. Use the transcript below as source material; the saved transcript remains in its original language. ",
+        "Do not invent decisions, people, owners, dates, or deadlines; use empty arrays or strings when the transcript does not support them. ",
+        "Keep the title concise, summary useful, and action items concrete.\n\nTranscript:\n",
+    ));
     for line in transcript {
         prompt.push_str(&format!("[{}] {}: {}\n", notes::fmt_length(line.t), line.who, line.text));
     }
@@ -792,6 +897,8 @@ fn write_report(job: &Job, transcript: &[poni_core::notes::Line]) -> Result<poni
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW.0);
     let mut child = command.spawn().map_err(|_| Problem::ChatGptFailed)?;
     if let Some(mut input) = child.stdin.take() {
         if input.write_all(prompt.as_bytes()).is_err() {
@@ -806,7 +913,7 @@ fn write_report(job: &Job, transcript: &[poni_core::notes::Line]) -> Result<poni
     }
     let body = fs::read_to_string(&report_path).map_err(|_| Problem::ChatGptFailed)?;
     let value = parse_object(&body).ok_or(Problem::ChatGptFailed)?;
-    Ok(report_notes(&value, transcript, job.take.secs, job.lang))
+    Ok(report_notes(&value, transcript, job.take.secs))
 }
 
 fn report_schema() -> Value {
@@ -825,9 +932,9 @@ fn report_schema() -> Value {
     })
 }
 
-fn report_notes(value: &Value, transcript: &[poni_core::notes::Line], secs: f64, lang: Lang) -> poni_core::notes::Notes {
+fn report_notes(value: &Value, transcript: &[poni_core::notes::Line], secs: f64) -> poni_core::notes::Notes {
     let title = clean_text(value["title"].as_str().unwrap_or_default());
-    let lang = clean_text(value["lang"].as_str().unwrap_or(match lang { Lang::Id => "Indonesian", Lang::En => "English", Lang::Auto => "Indonesian" }));
+    let lang = clean_text(value["lang"].as_str().unwrap_or("Indonesian"));
     let strings = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(clean_text).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
     let actions = value["actions"].as_array().map(|a| {
         a.iter().map(|v| poni_core::notes::Action { who: clean_text(v["who"].as_str().unwrap_or_default()), what: clean_text(v["what"].as_str().unwrap_or_default()), when: clean_text(v["when"].as_str().unwrap_or_default()) }).filter(|a| !a.what.is_empty()).collect()

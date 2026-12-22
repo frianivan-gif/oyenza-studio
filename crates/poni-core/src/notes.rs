@@ -12,6 +12,7 @@
 //! `services/notes.rs`.
 
 use crate::datetime::{LocalDateTime, MONTH_SHORT, WEEKDAY_SHORT};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -51,6 +52,16 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    /// Drop microphone samples waiting for the next mixed clock tick.
+    pub fn clear_mic(&mut self) {
+        self.mic.clear();
+    }
+
+    /// Drop computer-sound samples waiting for the next mixed clock tick.
+    pub fn clear_pc(&mut self) {
+        self.pc.clear();
+    }
+
     pub fn push_mic(&mut self, pcm: &[i16]) {
         push(&mut self.mic, pcm);
     }
@@ -105,7 +116,8 @@ pub fn view_url(base: &str, id: &str) -> String {
 }
 
 /// The notes' language: the meeting's own, or always one of these.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Lang {
     #[default]
     Auto,
@@ -263,7 +275,7 @@ pub enum Problem {
     Gone,
     /// No answer: no internet, or the server didn't answer in time.
     Offline,
-    /// 401, or no legacy service key on this PC.
+    /// 401, or no Oyenza key on this PC.
     SignedOut,
     /// The local Whisper runtime or model is not available yet.
     WhisperUnavailable,
@@ -278,7 +290,7 @@ pub enum Problem {
     /// The app closed on a meeting (a crash, a restart, the PC turned off)
     /// before its notes were written: its recording was kept.
     Unfinished,
-    /// 403 `pro_required`: the legacy service account doesn't have Studio Pro.
+    /// 403 `pro_required`: this Oyenza account doesn't have Studio Pro.
     ProRequired,
     /// Any other status, or an answer that couldn't be read.
     Server,
@@ -311,16 +323,16 @@ impl Problem {
             Problem::DailyCap => "Today's minutes are used up",
             Problem::TooLong => "That meeting is too long",
             Problem::Busy(_) => "The notes service is busy",
-            Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "The report couldn't be written",
-            Problem::NothingHeard => "No speech was detected",
+            Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Couldn't write the notes",
+            Problem::NothingHeard => "No speech heard",
             Problem::Unfinished => "Your last meeting isn't written up",
             Problem::ProRequired => "Meeting notes are part of Studio Pro",
-            Problem::Offline => "The report service is unavailable",
-            Problem::SignedOut => "The report service isn't signed in",
+            Problem::Offline => "Can't reach the notes service",
+            Problem::SignedOut => "Sign-in required",
             Problem::WhisperUnavailable => "Local transcription isn't ready",
             Problem::WhisperFailed => "The local transcription failed",
-            Problem::ChatGptSignedOut => "ChatGPT isn't active on this laptop",
-            Problem::ChatGptFailed => "ChatGPT couldn't write the report",
+            Problem::ChatGptSignedOut => "Codex isn't signed in",
+            Problem::ChatGptFailed => "Codex couldn't write the report",
             Problem::Capture(CaptureIssue::MicDenied) => "The microphone is blocked",
             Problem::Capture(CaptureIssue::NoSound) => "No sound to record",
             Problem::Capture(CaptureIssue::Failed) => "Recording stopped",
@@ -331,7 +343,7 @@ impl Problem {
     /// until the notes are saved or it is thrown away.
     pub fn line(self) -> String {
         match self {
-            Problem::Paused => "The notes service is paused. Your recording is kept: try again later.".into(),
+            Problem::Paused => "Meeting notes are paused. Your recording is kept: try again later.".into(),
             Problem::DailyCap => "Your recording is kept. Try again tomorrow.".into(),
             Problem::TooLong => "Meetings up to 3 hours are written up.".into(),
             Problem::Busy(Some(s)) if s > 1 => format!("Your recording is kept. Try again in {s} seconds."),
@@ -339,12 +351,12 @@ impl Problem {
             Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Your recording is kept. Try again.".into(),
             Problem::NothingHeard => "Was the call muted? Check that the bars move next time.".into(),
             Problem::Unfinished => "The app closed before the report was written. Your recording is kept: write it up now, or throw it away.".into(),
-            Problem::ProRequired => "This account doesn't have the required plan. Your recording is kept.".into(),
+            Problem::ProRequired => "Meeting notes require Studio Pro. Your recording is kept.".into(),
             Problem::Offline => "Your recording is kept. Check the internet, then try again.".into(),
-            Problem::SignedOut => "Sign in to the report service again: your recording is kept.".into(),
+            Problem::SignedOut => "Sign in again: your recording is kept.".into(),
             Problem::WhisperUnavailable => "The local speech model is still downloading, or whisper-cli is missing. Your recording is kept.".into(),
             Problem::WhisperFailed => "Your recording is kept. Check the local transcription setup, then try again.".into(),
-            Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Activate ChatGPT, then create the report.".into(),
+            Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Sign in to Codex CLI, then create the report.".into(),
             Problem::ChatGptFailed => "Your transcript is kept on this laptop. Check Codex, then try again.".into(),
             Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on microphone access in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
             Problem::Capture(CaptureIssue::MicDenied) => "Turn on microphone access for desktop apps in Windows Settings.".into(),

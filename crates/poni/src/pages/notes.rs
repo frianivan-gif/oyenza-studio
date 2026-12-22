@@ -12,8 +12,8 @@
 //!   is kept.
 //!
 //! The page only draws and asks (`Command::Notes`); the app runs the
-//! recording and the handing over (`services::notes`). It moves while a
-//! meeting is being recorded, and rests otherwise.
+//! recording and the handing over (`services::notes`). It updates while a
+//! meeting is recorded or written up, and rests otherwise.
 
 use crate::commands::{Command, NotesCmd};
 use crate::gfx::{TextStyle, Weight};
@@ -137,22 +137,41 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let r = Rect::new(r.x, r.y + 4.0, r.w.min(420.0), r.h);
     let y = headline(ui, r, "Meeting notes");
     let body = if cfg!(target_os = "macos") {
-        "Record your microphone and your Mac's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in your Documents folder."
+        "Record your microphone and your Mac's sound so calls in Meet, Zoom or Teams are heard without a bot. Whisper transcribes locally; ChatGPT writes the Indonesian report to Documents \u{203a} Meeting Notes."
     } else {
-        "Record your microphone and your PC's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in your Documents folder."
+        "Record your microphone and your PC's sound so calls in Meet, Zoom or Teams are heard without a bot. Whisper transcribes locally; ChatGPT writes the Indonesian report to Documents \u{203a} Meeting Notes."
     };
     let y = para(ui, Rect::new(r.x, y + 6.0, r.w, 64.0), body, palette::TEXT_DIM);
-    let (label, icon, style, hint, can_activate) = match (st.ui.notes_codex, st.ui.notes_codex_waiting) {
-        (Some(true), _) => ("ChatGPT active", Some(Icon::Check), PillStyle::Primary(palette::GREEN), "Ready to write meeting reports.", false),
-        (_, true) => ("Signing in…", Some(Icon::Open), PillStyle::Primary(ACCENT), "Finish sign-in in the browser, then return here.", false),
-        _ => ("Activate ChatGPT", Some(Icon::Open), PillStyle::Primary(ACCENT), "Reuses an active ChatGPT browser session; otherwise opens its normal sign-in.", true),
+    let (label, icon, style, hint, command) = match (st.ui.notes_codex_ready, st.ui.notes_codex_waiting) {
+        (Some(true), _) => ("ChatGPT active", Some(Icon::Check), PillStyle::Primary(palette::GREEN), "Ready to write meeting reports.", None),
+        (_, true) => ("Signing in…", Some(Icon::Open), PillStyle::Primary(ACCENT), "Finish sign-in in the browser, then return here.", None),
+        (Some(false), _) => ("Sign in to Codex", Some(Icon::Open), PillStyle::Primary(ACCENT), "Codex uses a browser sign-in; ChatGPT Desktop sign-in is separate.", Some(NotesCmd::SignInCodex)),
+        (None, _) => ("Check sign-in", Some(Icon::Open), PillStyle::Primary(ACCENT), "After signing in, check the Codex CLI session here.", Some(NotesCmd::CheckCodex)),
     };
-    let activate_w = ui.pill_width(label, icon.is_some(), true);
-    if ui.pill(wid("notes.activate"), Rect::new(r.x, y + 8.0, activate_w, PILL_SMALL), label, icon, style).clicked && can_activate {
-        st.cmd(Command::Notes(NotesCmd::ActivateChatGPT));
+    let action_w = ui.pill_width(label, icon.is_some(), true);
+    if ui.pill(wid("notes.codex"), Rect::new(r.x, y + 8.0, action_w, PILL_SMALL), label, icon, style).clicked {
+        if let Some(command) = command {
+            st.cmd(Command::Notes(command));
+        }
     }
-    ui.c.text(hint, Rect::new(r.x + activate_w + 10.0, y + 8.0, (r.w - activate_w - 10.0).max(0.0), 30.0), &TextStyle::caption().color(palette::TEXT_FAINT).wrap().top());
+    ui.c.text(hint, Rect::new(r.x + action_w + 10.0, y + 8.0, (r.w - action_w - 10.0).max(0.0), 30.0), &TextStyle::caption().color(palette::TEXT_FAINT).wrap().top());
     let y = y + 8.0 + PILL_SMALL;
+    let language_y = y + 4.0;
+    ui.c.text("Transcript:", Rect::new(r.x, language_y + 6.0, 68.0, 16.0), &TextStyle::caption().color(palette::TEXT_DIM));
+    let choices = [(poni_core::notes::Lang::Auto, "Auto"), (poni_core::notes::Lang::Id, "Indonesian"), (poni_core::notes::Lang::En, "English")];
+    let mut language_x = r.x + 72.0;
+    for (lang, label) in choices {
+        let width = ui.pill_width(label, false, true);
+        let selected = st.settings.notes_lang == lang;
+        if ui.pill(wid(match lang {
+            poni_core::notes::Lang::Auto => "notes.lang.auto",
+            poni_core::notes::Lang::Id => "notes.lang.id",
+            poni_core::notes::Lang::En => "notes.lang.en",
+        }), Rect::new(language_x, language_y, width, PILL_SMALL), label, None, if selected { PillStyle::Primary(ACCENT) } else { PillStyle::Utility }).clicked {
+            st.cmd(Command::Notes(NotesCmd::SetTranscriptLang(lang)));
+        }
+        language_x += width + PILL_GAP;
+    }
     let foot = Rect::new(r.x, r.bottom() - PILL_SMALL - 6.0, r.w, PILL_SMALL);
     // Only what the line shows: a meeting's transcript can run to thousands of lines.
     let last = st.notes.last.as_ref().map(|l| (l.notes.title.clone(), l.notes.secs));
@@ -166,7 +185,7 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
             }
         }
         None => {
-            para(ui, Rect::new(r.x, (y + 10.0).max(foot.y + 6.0), r.w, 30.0), "The transcript and report stay on this laptop.", palette::TEXT_FAINT);
+            // The preference row above keeps the idle state useful without a previous report.
         }
     }
 }
@@ -176,20 +195,31 @@ fn draw_listening(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let y = headline(ui, r, "Recording meeting");
     let y = para(ui, Rect::new(r.x, y + 4.0, r.w, 40.0), "The recording stays on this laptop. Stop when the meeting ends.", palette::TEXT_DIM) + 14.0;
     let row = METER_ROW;
-    let rows = [("You", "microphone", st.notes.mic_on, st.notes.mic), ("The call", OWN_SOUND, st.notes.pc_on, st.notes.pc)];
-    for (i, (name, source, on, level)) in rows.into_iter().enumerate() {
+    let rows = [
+        ("You", "microphone", st.notes.mic_on, st.notes.mic, st.ui.notes_mic_muted, NotesCmd::ToggleMicMute, "notes.mute-you"),
+        ("The call", OWN_SOUND, st.notes.pc_on, st.notes.pc, st.ui.notes_pc_muted, NotesCmd::TogglePcMute, "notes.mute-call"),
+    ];
+    for (i, (name, source, on, level, muted, command, id)) in rows.into_iter().enumerate() {
         let ry = y + i as f32 * row;
         let label = TextStyle::footnote().weight(Weight::Semibold);
         ui.c.text(name, Rect::new(r.x, ry, 70.0, 16.0), &label);
-        let bar = Rect::new(r.x + 74.0, ry + 5.0, (r.w - 74.0).max(0.0), BAR_H);
-        if on {
+        let toggle = if muted { "Unmute" } else { "Mute" };
+        let toggle_w = ui.pill_width(toggle, false, true);
+        let toggle_x = r.right() - toggle_w;
+        let bar = Rect::new(r.x + 74.0, ry + 5.0, (toggle_x - r.x - 82.0).max(0.0), BAR_H);
+        if on && !muted {
             ui.c.fill_rrect(bar, BAR_H / 2.0, palette::SURFACE);
             // A square-root scale, so quiet speech still moves the bar.
             let w = (bar.w * level.clamp(0.0, 1.0).sqrt()).max(BAR_H);
             ui.c.fill_rrect(Rect::new(bar.x, bar.y, w, bar.h), BAR_H / 2.0, ACCENT);
+        } else if muted {
+            ui.c.text("Muted", Rect::new(bar.x, ry, bar.w, 16.0), &TextStyle::caption().color(palette::TEXT_FAINT));
         } else {
             let off = format!("No {source}");
             ui.c.text(&off, Rect::new(bar.x, ry, bar.w, 16.0), &TextStyle::footnote().color(palette::TEXT_FAINT));
+        }
+        if ui.pill(wid(id), Rect::new(toggle_x, ry - 5.0, toggle_w, PILL_SMALL), toggle, None, if muted { PillStyle::Primary(ACCENT) } else { PillStyle::Utility }).clicked {
+            st.cmd(Command::Notes(command));
         }
     }
     let foot = y + 2.0 * row + 6.0;
@@ -279,8 +309,8 @@ fn draw_failed(ui: &mut Ui, st: &mut AppState, r: Rect, p: Problem) {
         cmds.push(Command::OpenUrl(MIC_SETTINGS.into()));
     }
     if p == Problem::ChatGptSignedOut {
-        list.push(("notes.activate-failed", "Activate ChatGPT", Some(Icon::Open), PillStyle::Primary(ACCENT)));
-        cmds.push(Command::Notes(NotesCmd::ActivateChatGPT));
+        list.push(("notes.codex-signin-failed", "Sign in to Codex", Some(Icon::Open), PillStyle::Primary(ACCENT)));
+        cmds.push(Command::Notes(NotesCmd::SignInCodex));
     }
     let kept = st.ui.notes_kept;
     if kept && p.retryable() {

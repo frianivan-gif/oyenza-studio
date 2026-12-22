@@ -211,7 +211,8 @@ pub enum AppEvent {
     MicFailed(String),
     /// The meeting being handed over, as it goes (`services::notes`).
     Notes(Box<poni_core::notes::Reply>),
-    /// Whether the local Codex CLI has a usable ChatGPT login for Notes.
+    /// Whether the local Codex CLI has a usable ChatGPT login for Notes,
+    /// checked only while the Notes page is open.
     NotesCodex(bool),
     /// The meeting's recording stopped by itself: the longest meeting taken,
     /// or the disk wouldn't take more (`services::notes`).

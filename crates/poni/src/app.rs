@@ -406,9 +406,6 @@ pub struct App {
     pub(crate) notes_api: Option<(String, String)>,
     /// A local Whisper add-on is downloading before the stopped recording can run.
     notes_model_waiting: bool,
-    /// The Notes page was visible at the last tick; used to start one auth check
-    /// when it opens, rather than doing work at rest.
-    notes_codex_shown: bool,
     /// A Notes auth check is running off the UI thread.
     notes_codex_checking: bool,
     /// The self-test runs (for the whole run: `selftest` itself is taken out
@@ -694,7 +691,6 @@ impl App {
             notes_started: Default::default(),
             notes_api: None,
             notes_model_waiting: false,
-            notes_codex_shown: false,
             notes_codex_checking: false,
             in_selftest: selftest.is_some(),
             ielts_turn: false,
@@ -2703,7 +2699,13 @@ impl App {
                 // Sign-in is a browser/console flow. Recheck when another
                 // window returns the foreground, but only while Notes asked
                 // us to wait for that flow.
-                if self.st.ui.notes_codex_waiting && self.notes_codex_shown {
+                if self.st.ui.notes_codex_waiting
+                    && self.expanded
+                    && self.st.page == PageKind::Notes
+                    && !self.locked
+                    && !self.display_off
+                    && !self.fullscreen_hidden
+                {
                     self.check_notes_codex();
                 }
             }
@@ -2874,10 +2876,10 @@ impl App {
             AppEvent::NotesCodex(ready) => {
                 self.notes_codex_checking = false;
                 if ready {
-                    self.st.ui.notes_codex = Some(true);
+                    self.st.ui.notes_codex_ready = Some(true);
                     self.st.ui.notes_codex_waiting = false;
                 } else if !self.st.ui.notes_codex_waiting {
-                    self.st.ui.notes_codex = Some(false);
+                    self.st.ui.notes_codex_ready = Some(false);
                 }
             }
             AppEvent::NotesStopped(issue) => {
@@ -2945,6 +2947,10 @@ impl App {
                 self.st.page = PageKind::Record;
             } else if self.st.page == PageKind::Record && !self.st.record_on() {
                 self.st.page = pages::first_tab(&self.st);
+            }
+            if self.st.page == PageKind::Notes && self.st.ui.notes_codex_ready.is_none() && self.selftest.is_none() {
+                let _ = services::notes::output_dir();
+                self.check_notes_codex();
             }
             if self.st.page == PageKind::Oyenza {
                 self.oyenza(OyenzaCmd::Refresh);
@@ -4719,18 +4725,6 @@ impl App {
     /// Each frame while a meeting is recorded: how loud each source is, for
     /// Oyen's head and the page's bars.
     fn notes_tick(&mut self) {
-        let shown = self.expanded
-            && self.st.page == PageKind::Notes
-            && self.st.notes_on()
-            && !self.locked
-            && !self.display_off
-            && !self.fullscreen_hidden;
-        if shown && !self.notes_codex_shown {
-            self.st.ui.notes_codex = None;
-            self.st.ui.notes_codex_waiting = false;
-            self.check_notes_codex();
-        }
-        self.notes_codex_shown = shown;
         if let Some(r) = &self.notes_rec {
             (self.st.notes.mic, self.st.notes.pc) = r.levels();
         }
@@ -4753,11 +4747,34 @@ impl App {
             NotesCmd::Start => self.notes_start(),
             NotesCmd::Stop => self.notes_stop(),
             NotesCmd::Retry => self.notes_send(),
-            NotesCmd::ActivateChatGPT => {
-                self.st.ui.notes_codex = None;
+            NotesCmd::SignInCodex => {
+                self.st.ui.notes_codex_ready = None;
                 self.st.ui.notes_codex_waiting = true;
                 self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex));
                 self.check_notes_codex();
+            }
+            NotesCmd::CheckCodex => {
+                self.st.ui.notes_codex_ready = None;
+                self.st.ui.notes_codex_waiting = false;
+                self.check_notes_codex();
+            }
+            NotesCmd::ToggleMicMute => {
+                self.st.ui.notes_mic_muted = !self.st.ui.notes_mic_muted;
+                if let Some(recording) = &self.notes_rec {
+                    recording.mute_mic(self.st.ui.notes_mic_muted);
+                }
+            }
+            NotesCmd::TogglePcMute => {
+                self.st.ui.notes_pc_muted = !self.st.ui.notes_pc_muted;
+                if let Some(recording) = &self.notes_rec {
+                    recording.mute_pc(self.st.ui.notes_pc_muted);
+                }
+            }
+            NotesCmd::SetTranscriptLang(lang) => {
+                if self.st.settings.notes_lang != lang {
+                    self.st.settings.notes_lang = lang;
+                    self.save_settings();
+                }
             }
             NotesCmd::Discard => {
                 self.notes_take = None;
@@ -4770,11 +4787,11 @@ impl App {
             NotesCmd::Done => self.st.notes.reset(),
             NotesCmd::Open => {
                 if let Some(last) = &self.st.notes.last {
-                    crate::shell::open(&last.file);
+                    crate::shell::open_notes(&last.file);
                 }
             }
             NotesCmd::Folder => {
-                let dir = crate::paths::notes_dir();
+                let dir = services::notes::output_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 crate::shell::open(&dir.to_string_lossy());
             }
@@ -4793,6 +4810,8 @@ impl App {
         if self.notes_rec.is_some() || self.notes_take.is_some() {
             return;
         }
+        self.st.ui.notes_mic_muted = false;
+        self.st.ui.notes_pc_muted = false;
         // Whatever an earlier meeting left (the app closed on it) goes first.
         services::notes::clear_audio(None);
         let now = self.st.now;
@@ -4851,7 +4870,7 @@ impl App {
             return;
         }
         self.st.notes.stopped(take.parts.len() as u32, take.secs);
-        let job = services::notes::Job { take, started: self.notes_started, lang: poni_core::notes::Lang::Auto, api: self.notes_api.clone(), out: crate::paths::notes_dir(), live: None };
+        let job = services::notes::Job { take, started: self.notes_started, lang: self.st.settings.notes_lang, api: self.notes_api.clone(), out: services::notes::output_dir(), live: None };
         services::notes::send(job, &self.sink);
     }
 
@@ -4874,7 +4893,6 @@ impl App {
             self.notes_take = None;
             self.notes_model_waiting = false;
             self.st.ui.notes_kept = false;
-            self.st.ui.notes_saved_at = now;
         }
         if let Some((title, subtitle, good)) = end {
             if !(self.expanded && self.st.page == PageKind::Notes) {
@@ -4937,6 +4955,12 @@ impl App {
             self.set_sysmon(p == PageKind::System && self.expanded);
             if self.text_focus {
                 self.blur_text();
+            }
+            if p == PageKind::Notes && self.selftest.is_none() {
+                let _ = services::notes::output_dir();
+                self.st.ui.notes_codex_ready = None;
+                self.st.ui.notes_codex_waiting = false;
+                self.check_notes_codex();
             }
             if p == PageKind::Oyenza {
                 self.oyenza(OyenzaCmd::Refresh);

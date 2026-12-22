@@ -370,7 +370,7 @@ pub const IELTS: Addon = Addon {
 pub const MEETING_NOTES: Addon = Addon {
     id: "notes",
     title: "Meeting notes",
-    blurb: "Record a meeting locally, transcribe it, and turn it into notes with ChatGPT.",
+    blurb: "Record a meeting locally, transcribe it, and create notes with ChatGPT.",
     mac_blurb: None,
     tag: "",
     files: &[],

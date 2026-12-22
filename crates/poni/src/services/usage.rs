@@ -897,9 +897,8 @@ fn run_login(program: Option<PathBuf>) {
     crate::shell::run_in_console(program.as_deref().unwrap_or("claude".as_ref()), "auth login");
 }
 
-/// `codex login` in a visible console. The normal browser flow can reuse the
-/// ChatGPT session already signed in to the default browser; unlike the
-/// device-code flow it also works in workspaces that disable device auth.
+/// `codex login` in a visible console. The normal browser sign-in can reuse a
+/// signed-in browser session and works in workspaces where device auth is disabled.
 #[cfg(not(target_os = "macos"))]
 fn run_codex_login() {
     crate::shell::run_in_console("codex".as_ref(), "login");
@@ -937,7 +936,7 @@ fn run_codex_login() {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = crate::paths::cache_dir();
     let path = dir.join("ChatGPT sign-in.command");
-    let script = "#!/bin/sh\n# Meeting notes: ChatGPT/Codex sign-in.\n\"${SHELL:-/bin/zsh}\" -lic 'codex login' && echo && echo 'Signed in. Return to Meeting notes and choose Create report.'\n";
+    let script = "#!/bin/sh\n# Oyenza Studio's Meeting notes: ChatGPT/Codex sign-in.\n\"${SHELL:-/bin/zsh}\" -lic 'codex login' && echo && echo 'Signed in. Return to Meeting notes and choose Create report.'\n";
     let _ = std::fs::remove_file(&path);
     let wrote = std::fs::create_dir_all(&dir).and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)).and_then(|mut f| f.write_all(script.as_bytes()));
     match wrote {

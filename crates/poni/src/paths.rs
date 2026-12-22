@@ -118,14 +118,23 @@ pub fn notes_audio_dir() -> PathBuf {
     cache_dir().join("notes")
 }
 
-/// Where meeting notes are saved, as Markdown: `Documents\Oyenza Studio\Notes`
+/// Where meeting notes are saved, as Markdown: `Documents\Meeting Notes`
 /// (wherever the user moved Documents to). Under `PONI_HOME` for the self-test.
 pub fn notes_dir() -> PathBuf {
     if let Some(h) = home_override() {
         return h.join("notes-saved");
     }
-    let docs = known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents).unwrap_or_else(|| env_dir("USERPROFILE").join("Documents"));
-    docs.join("Oyenza Studio").join("Notes")
+    documents_dir().join("Meeting Notes")
+}
+
+/// The previous notes folder, if this is a normal install. Its Markdown files
+/// move into [`notes_dir`] the first time Notes opens the output folder.
+pub fn legacy_notes_dir() -> Option<PathBuf> {
+    home_override().is_none().then(|| documents_dir().join("Oyenza Studio").join("Notes"))
+}
+
+fn documents_dir() -> PathBuf {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents).unwrap_or_else(|| env_dir("USERPROFILE").join("Documents"))
 }
 
 /// Paired phones (their pairing secrets and names), sealed with DPAPI.
