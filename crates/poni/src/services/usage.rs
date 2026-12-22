@@ -542,7 +542,7 @@ impl Worker {
     /// tab reads again as the person comes back to it.
     fn sign_in(&self, id: ProviderId) {
         if id == ProviderId::Codex {
-            crate::pinfo!("usage: codex: sign in: codex login --device-auth");
+            crate::pinfo!("usage: codex: sign in: codex login (browser flow)");
             run_codex_login();
             return;
         }
@@ -897,12 +897,12 @@ fn run_login(program: Option<PathBuf>) {
     crate::shell::run_in_console(program.as_deref().unwrap_or("claude".as_ref()), "auth login");
 }
 
-/// `codex login --device-auth` in a visible console. Codex's device flow is
-/// the local ChatGPT activation used by Meeting notes; it does not need an
-/// Oyenza account or an OpenAI API key.
+/// `codex login` in a visible console. The normal browser flow can reuse the
+/// ChatGPT session already signed in to the default browser; unlike the
+/// device-code flow it also works in workspaces that disable device auth.
 #[cfg(not(target_os = "macos"))]
 fn run_codex_login() {
-    crate::shell::run_in_console("codex".as_ref(), "login --device-auth");
+    crate::shell::run_in_console("codex".as_ref(), "login");
 }
 
 /// `claude auth login` in Terminal, which runs a `.command` file it's handed:
@@ -929,15 +929,15 @@ fn run_login(program: Option<PathBuf>) {
     }
 }
 
-/// The same Codex device flow, handed to Terminal on macOS so the person can
-/// finish the browser step in a visible window.
+/// The normal Codex browser flow, handed to Terminal on macOS so the person
+/// can reuse an already signed-in browser session.
 #[cfg(target_os = "macos")]
 fn run_codex_login() {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let dir = crate::paths::cache_dir();
     let path = dir.join("ChatGPT sign-in.command");
-    let script = "#!/bin/sh\n# Oyenza Studio's Meeting notes: ChatGPT/Codex sign-in.\n\"${SHELL:-/bin/zsh}\" -lic 'codex login --device-auth' && echo && echo 'Signed in. Return to Meeting notes and choose Create report.'\n";
+    let script = "#!/bin/sh\n# Meeting notes: ChatGPT/Codex sign-in.\n\"${SHELL:-/bin/zsh}\" -lic 'codex login' && echo && echo 'Signed in. Return to Meeting notes and choose Create report.'\n";
     let _ = std::fs::remove_file(&path);
     let wrote = std::fs::create_dir_all(&dir).and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)).and_then(|mut f| f.write_all(script.as_bytes()));
     match wrote {

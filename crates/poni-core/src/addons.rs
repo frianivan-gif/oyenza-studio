@@ -361,11 +361,11 @@ pub const IELTS: Addon = Addon {
     pro: true,
 };
 
-/// Meeting notes: the Notes page (`crate::notes`). One click and Oyen listens
+/// Meeting notes: the Notes page (`crate::notes`). One click records
 /// to the microphone and the computer's own sound (a call in Meet, Zoom,
 /// Teams; on a Mac through a Core Audio tap, macOS 14.2 and later), then local
 /// Whisper and the signed-in Codex CLI write the notes. Its recording code is
-/// in the app; no audio is uploaded to Oyenza. Off, there is no Notes tab and
+/// in the app; no audio is uploaded anywhere. Off, there is no Notes tab and
 /// nothing of it runs: no recording, no local transcription.
 pub const MEETING_NOTES: Addon = Addon {
     id: "notes",

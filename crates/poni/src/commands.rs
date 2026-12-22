@@ -168,7 +168,7 @@ pub enum IeltsCmd {
 /// The Notes page's buttons (the Meeting notes add-on).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotesCmd {
-    /// Take notes: Oyen starts listening.
+    /// Take notes: the local recorder starts listening.
     Start,
     /// Stop: the meeting is over, its notes get written.
     Stop,
@@ -183,7 +183,7 @@ pub enum NotesCmd {
     Copy,
     /// Back to Take notes.
     Done,
-    /// Open Codex's own ChatGPT sign-in flow in a visible console.
+    /// Open Codex's normal ChatGPT browser sign-in flow in a visible console.
     ActivateChatGPT,
 }
 

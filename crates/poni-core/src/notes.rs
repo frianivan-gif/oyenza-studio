@@ -1,4 +1,4 @@
-//! Meeting notes, the Meeting notes add-on: one click and Oyen records the
+//! Meeting notes, the Meeting notes add-on: one click records the
 //! microphone and the PC's own sound together, so a call in Meet, Zoom, Teams
 //! or WhatsApp is heard with nobody joining it; after Stop, local Whisper
 //! transcribes it and the signed-in Codex CLI writes the notes as Markdown on
@@ -263,7 +263,7 @@ pub enum Problem {
     Gone,
     /// No answer: no internet, or the server didn't answer in time.
     Offline,
-    /// 401, or no Oyenza key on this PC.
+    /// 401, or no legacy service key on this PC.
     SignedOut,
     /// The local Whisper runtime or model is not available yet.
     WhisperUnavailable,
@@ -278,7 +278,7 @@ pub enum Problem {
     /// The app closed on a meeting (a crash, a restart, the PC turned off)
     /// before its notes were written: its recording was kept.
     Unfinished,
-    /// 403 `pro_required`: this Oyenza account doesn't have Studio Pro.
+    /// 403 `pro_required`: the legacy service account doesn't have Studio Pro.
     ProRequired,
     /// Any other status, or an answer that couldn't be read.
     Server,
@@ -310,13 +310,13 @@ impl Problem {
             Problem::Paused => "Meeting notes are paused",
             Problem::DailyCap => "Today's minutes are used up",
             Problem::TooLong => "That meeting is too long",
-            Problem::Busy(_) => "Oyen is swamped",
-            Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Oyen couldn't write the notes",
-            Problem::NothingHeard => "Oyen didn't hear anyone",
+            Problem::Busy(_) => "The notes service is busy",
+            Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "The report couldn't be written",
+            Problem::NothingHeard => "No speech was detected",
             Problem::Unfinished => "Your last meeting isn't written up",
             Problem::ProRequired => "Meeting notes are part of Studio Pro",
-            Problem::Offline => "Can't reach Oyenza",
-            Problem::SignedOut => "You're signed out of Oyenza",
+            Problem::Offline => "The report service is unavailable",
+            Problem::SignedOut => "The report service isn't signed in",
             Problem::WhisperUnavailable => "Local transcription isn't ready",
             Problem::WhisperFailed => "The local transcription failed",
             Problem::ChatGptSignedOut => "ChatGPT isn't active on this laptop",
@@ -331,22 +331,22 @@ impl Problem {
     /// until the notes are saved or it is thrown away.
     pub fn line(self) -> String {
         match self {
-            Problem::Paused => "Oyen is resting. Your recording is kept: try again later.".into(),
+            Problem::Paused => "The notes service is paused. Your recording is kept: try again later.".into(),
             Problem::DailyCap => "Your recording is kept. Try again tomorrow.".into(),
             Problem::TooLong => "Meetings up to 3 hours are written up.".into(),
             Problem::Busy(Some(s)) if s > 1 => format!("Your recording is kept. Try again in {s} seconds."),
             Problem::Busy(_) => "Your recording is kept. Try again in a minute.".into(),
             Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Your recording is kept. Try again.".into(),
             Problem::NothingHeard => "Was the call muted? Check that the bars move next time.".into(),
-            Problem::Unfinished => "Its recording was kept when Oyenza Studio closed. Write it up now, or throw it away.".into(),
-            Problem::ProRequired => "This Oyenza account doesn't have Pro. Your recording is kept.".into(),
+            Problem::Unfinished => "The app closed before the report was written. Your recording is kept: write it up now, or throw it away.".into(),
+            Problem::ProRequired => "This account doesn't have the required plan. Your recording is kept.".into(),
             Problem::Offline => "Your recording is kept. Check the internet, then try again.".into(),
-            Problem::SignedOut => "Sign in to Oyenza again: your recording is kept.".into(),
+            Problem::SignedOut => "Sign in to the report service again: your recording is kept.".into(),
             Problem::WhisperUnavailable => "The local speech model is still downloading, or whisper-cli is missing. Your recording is kept.".into(),
             Problem::WhisperFailed => "Your recording is kept. Check the local transcription setup, then try again.".into(),
             Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Activate ChatGPT, then create the report.".into(),
             Problem::ChatGptFailed => "Your transcript is kept on this laptop. Check Codex, then try again.".into(),
-            Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on Oyenza Studio in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
+            Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on microphone access in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
             Problem::Capture(CaptureIssue::MicDenied) => "Turn on microphone access for desktop apps in Windows Settings.".into(),
             Problem::Capture(CaptureIssue::NoSound) => "Plug in a microphone or speakers, then try again.".into(),
             Problem::Capture(CaptureIssue::Failed) => "A sound device went away. What was heard is kept.".into(),
@@ -552,7 +552,7 @@ pub fn markdown(n: &Notes, started: &LocalDateTime, with_transcript: bool) -> St
             md += &format!("**[{}] {}:** {}\n\n", fmt_length(l.t), l.who, l.text);
         }
     }
-    md += "\n---\nNotes created locally by Oyen, in Oyenza Studio\n";
+    md += "\n---\nNotes created locally on this laptop\n";
     md
 }
 

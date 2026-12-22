@@ -1,11 +1,10 @@
 //! Notes page, the Meeting notes add-on's: one click records a meeting locally,
 //! Whisper transcribes it locally, and Codex writes the report on this laptop.
 //!
-//! - Before a meeting: Oyen beside the record button, what he hears (the
-//!   microphone and the PC's own sound: a call in Meet, Zoom or Teams, with
-//!   no bot joining it), and the notes saved last with Open.
-//! - Listening: his head lifts with the voices, the time under him, a bar
-//!   for each source, and Stop.
+//! - Before a meeting: a neutral notes badge beside the record button, what
+//!   it hears (the microphone and the PC's own sound: a call in Meet, Zoom or
+//!   Teams, with no bot joining it), and the notes saved last with Open.
+//! - Listening: the time, a bar for each source, and Stop.
 //! - After Stop: local transcription, then a structured report.
 //! - The notes: the title, the summary's first lines, how many action
 //!   items, and Open, Copy, the folder and a new meeting.
@@ -13,13 +12,12 @@
 //!   is kept.
 //!
 //! The page only draws and asks (`Command::Notes`); the app runs the
-//! recording and the handing over (`services::notes`). It moves while Oyen
-//! listens or writes, and rests otherwise.
+//! recording and the handing over (`services::notes`). It moves while a
+//! meeting is being recorded, and rests otherwise.
 
 use crate::commands::{Command, NotesCmd};
 use crate::gfx::{TextStyle, Weight};
 use crate::icons::Icon;
-use crate::oyen::{self, Coach as Oyen};
 use crate::state::AppState;
 use crate::ui::{wid, PillStyle, Ui, PILL_GAP, PILL_SMALL};
 use poni_core::geom::{palette, Color, Point, Rect};
@@ -27,18 +25,18 @@ use poni_core::notes::{fmt_length, CaptureIssue, Phase, Problem};
 
 /// Every state is this tall, so the island never jumps between them.
 const HEIGHT: f32 = 180.0;
-/// Oyen's column, and the gap to the right one.
+/// The notes badge's column, and the gap to the right one.
 const LEFT_W: f32 = 150.0;
 const COL_GAP: f32 = 18.0;
-const HEAD_W: f32 = 84.0;
-const HEAD_Y: f32 = 46.0;
+const BADGE_W: f32 = 84.0;
+const BADGE_Y: f32 = 46.0;
 const BUTTON_R: f32 = 24.0;
 const BUTTON_Y: f32 = 124.0;
 /// The level bars' row spacing.
 const BAR_H: f32 = 6.0;
 const METER_ROW: f32 = 26.0;
-/// Oyen's orange: the page's accent in every theme.
-const ACCENT: Color = oyen::ORANGE;
+/// A neutral notes accent, separate from the app's mascot branding.
+const ACCENT: Color = palette::BLUE;
 const REC: Color = palette::RED;
 const MIC_SETTINGS: &str =
     if cfg!(target_os = "macos") { "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" } else { "ms-settings:privacy-microphone" };
@@ -47,7 +45,7 @@ const OWN_SOUND: &str = if cfg!(target_os = "macos") { "the Mac's sound" } else 
 
 pub fn height(_st: &AppState) -> f32 { HEIGHT }
 
-/// The time under Oyen moves on each second while he listens.
+/// The time under the notes badge moves on each second while recording.
 pub fn next_wake(st: &AppState) -> Option<f64> {
     st.notes.next_second(st.now).map(|b| st.now + b)
 }
@@ -58,17 +56,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let left = Rect::new(area.x, area.y, LEFT_W, area.h);
     let right = Rect::new(area.x + LEFT_W + COL_GAP, area.y, (area.w - LEFT_W - COL_GAP).max(0.0), area.h);
     let phase = st.notes.phase.clone();
-    let at = Point::new(left.center().x, left.y + HEAD_Y);
-    let what = match &phase {
-        Phase::Listening { .. } => Oyen::Listen { level: st.notes.mic.max(st.notes.pc) },
-        Phase::Sending { .. } | Phase::Writing { .. } => Oyen::Write,
-        Phase::Ready => Oyen::Logged { since: st.ui.notes_saved_at },
-        Phase::Failed(_) => Oyen::Sorry { since: f64::NEG_INFINITY },
-        Phase::Idle => Oyen::Rest { look: look(ui, at, area) },
-    };
-    if oyen::coach(ui.c, at, HEAD_W, ui.now, what) {
-        ui.request_live();
-    }
+    let badge_at = Point::new(left.center().x, left.y + BADGE_Y);
+    ui.c.fill_rrect(Rect::from_center(badge_at, BADGE_W, BADGE_W), 20.0, ACCENT.with_alpha(0.16));
+    ui.c.icon(Icon::Notes, Rect::from_center(badge_at, 42.0, 42.0), ACCENT);
     draw_button(ui, st, &phase, Point::new(left.center().x, left.y + BUTTON_Y));
     match phase {
         Phase::Idle => draw_idle(ui, st, right),
@@ -80,12 +70,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
 }
 
-/// Where the pointer is beside Oyen (-1 .. 1) while it's over the page.
-fn look(ui: &Ui, at: Point, page: Rect) -> Option<f32> {
-    ui.input.mouse.filter(|m| page.contains(*m)).map(|m| ((m.x - at.x) / 220.0).clamp(-1.0, 1.0))
-}
-
-/// The round button under Oyen: record (Take notes), Stop while listening,
+/// The round button under the notes badge: record (Take notes), Stop while listening,
 /// faint while the notes are on their way. Its line under it.
 fn draw_button(ui: &mut Ui, st: &mut AppState, phase: &Phase, c: Point) {
     let listening = matches!(phase, Phase::Listening { .. });
@@ -150,18 +135,18 @@ fn buttons(ui: &mut Ui, x: f32, y: f32, list: &[(&str, &str, Option<Icon>, PillS
 
 fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let r = Rect::new(r.x, r.y + 4.0, r.w.min(420.0), r.h);
-    let y = headline(ui, r, "Oyen takes your meeting notes");
+    let y = headline(ui, r, "Meeting notes");
     let body = if cfg!(target_os = "macos") {
-        "He records your microphone and your Mac's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in Documents \u{203a} Oyenza Studio \u{203a} Notes."
+        "Record your microphone and your Mac's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in your Documents folder."
     } else {
-        "He records your microphone and your PC's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in Documents \u{203a} Oyenza Studio \u{203a} Notes."
+        "Record your microphone and your PC's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in your Documents folder."
     };
     let y = para(ui, Rect::new(r.x, y + 6.0, r.w, 64.0), body, palette::TEXT_DIM);
     let activate_w = ui.pill_width("Activate ChatGPT", true, true);
     if ui.pill(wid("notes.activate"), Rect::new(r.x, y + 8.0, activate_w, PILL_SMALL), "Activate ChatGPT", Some(Icon::Open), PillStyle::Primary(ACCENT)).clicked {
         st.cmd(Command::Notes(NotesCmd::ActivateChatGPT));
     }
-    ui.c.text("Uses the laptop's Codex login; no Oyenza sign-in.", Rect::new(r.x + activate_w + 10.0, y + 8.0, (r.w - activate_w - 10.0).max(0.0), 30.0), &TextStyle::caption().color(palette::TEXT_FAINT).wrap().top());
+    ui.c.text("Reuses an active ChatGPT browser session; otherwise opens its normal sign-in.", Rect::new(r.x + activate_w + 10.0, y + 8.0, (r.w - activate_w - 10.0).max(0.0), 30.0), &TextStyle::caption().color(palette::TEXT_FAINT).wrap().top());
     let y = y + 8.0 + PILL_SMALL;
     let foot = Rect::new(r.x, r.bottom() - PILL_SMALL - 6.0, r.w, PILL_SMALL);
     // Only what the line shows: a meeting's transcript can run to thousands of lines.
@@ -183,7 +168,7 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
 
 fn draw_listening(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let r = Rect::new(r.x, r.y + 4.0, r.w.min(420.0), r.h);
-    let y = headline(ui, r, "Oyen is listening");
+    let y = headline(ui, r, "Recording meeting");
     let y = para(ui, Rect::new(r.x, y + 4.0, r.w, 40.0), "The recording stays on this laptop. Stop when the meeting ends.", palette::TEXT_DIM) + 14.0;
     let row = METER_ROW;
     let rows = [("You", "microphone", st.notes.mic_on, st.notes.mic), ("The call", OWN_SOUND, st.notes.pc_on, st.notes.pc)];

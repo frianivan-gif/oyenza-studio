@@ -18,10 +18,10 @@
 //! (a 500 ms device buffer leaves room for a late wake-up). After Stop, a
 //! second thread, `poni-notes-send`, exists only while local Whisper and the
 //! signed-in Codex CLI work: it caches the transcript beside the audio, saves
-//! Markdown in `Documents\Oyenza Studio\Notes` and deletes the audio after a
+//! Markdown in the Documents notes folder and deletes the audio after a
 //! successful report. The old in-process-server path remains only for the
 //! self-test, where `Job::api` is explicitly supplied; production jobs have
-//! no Oyenza key and no HTTP client.
+//! no service key and no HTTP client.
 
 use crate::events::{AppEvent, EventSink};
 #[cfg(target_os = "macos")]
@@ -457,7 +457,7 @@ pub struct Job {
     pub live: Option<crate::services::notes_live::LiveWords>,
 }
 
-/// The PC's Oyenza key (from its sealed file), or the self-test's.
+/// The legacy service key (from its sealed file), or the self-test's.
 pub(crate) fn oyenza_key(api: &Option<(String, String)>) -> Option<String> {
     match api {
         Some((_, k)) => Some(k.clone()),
@@ -491,7 +491,7 @@ pub fn send(mut job: Job, sink: &EventSink) {
     }
 }
 
-/// The local path deliberately has no HTTP client and no Oyenza key. The
+/// The local path deliberately has no HTTP client and no service key. The
 /// recording is transcribed first and cached beside the WAV parts, so a
 /// missing ChatGPT login never makes the person record the meeting again.
 fn local_run(job: &Job, sink: &EventSink) -> Reply {
@@ -703,10 +703,26 @@ fn find_on_path() -> Option<PathBuf> {
     None
 }
 
-/// Whether Codex's ChatGPT login file contains an access token. The token is
-/// only checked and is never logged, passed to Whisper, or sent to Oyenza.
+/// Whether Codex has a usable ChatGPT login. The token is only checked and is
+/// never logged, passed to Whisper, or sent to a server. The status command
+/// covers Codex versions that keep the login in the OS credential store rather
+/// than in `auth.json`.
 pub fn codex_ready() -> bool {
-    codex_auth_path().and_then(|path| fs::read_to_string(path).ok()).and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v["tokens"]["access_token"].as_str().map(str::to_owned)).is_some_and(|token| !token.trim().is_empty())
+    let file_login = codex_auth_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v["tokens"]["access_token"].as_str().map(str::to_owned))
+        .is_some_and(|token| !token.trim().is_empty());
+    if file_login {
+        return true;
+    }
+    let Some(cli) = codex_cli() else { return false };
+    ProcessCommand::new(cli)
+        .args(["login", "status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn codex_auth_path() -> Option<PathBuf> {

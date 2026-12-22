@@ -77,7 +77,10 @@ impl CalendarService {
     }
 
     pub fn set_activity(&self, activity: Activity) {
-        if !activity.open || !activity.in_use {
+        // OAuth was explicitly started by the user. Keep its callback listener
+        // alive if Today collapses while the browser is in front; only lock or
+        // display-off should cancel an in-flight sign-in automatically.
+        if !activity.in_use {
             self.shared.cancel.store(true, Ordering::Release);
         }
         let mut q = self.shared.lock();
@@ -246,7 +249,9 @@ impl Worker {
                 return;
             }
         };
-        let redirect = format!("http://localhost:{port}/oauth/callback");
+        // Match the IPv4 listener exactly. On Windows, `localhost` may resolve
+        // to ::1 first while this listener is bound to 127.0.0.1.
+        let redirect = format!("http://127.0.0.1:{port}/oauth/callback");
         let Some(verifier_bytes) = random_bytes::<32>() else {
             self.send(CalendarEvent::AuthFailed { provider, detail: "Windows couldn't generate the sign-in verifier".into() });
             return;
@@ -295,7 +300,7 @@ impl Worker {
         let endpoint = token_endpoint(provider);
         let response = self.client()?.post_bytes(endpoint, &[], body.as_bytes(), "application/x-www-form-urlencoded", TIMEOUT).map_err(|e| e.to_string())?;
         if response.status != 200 {
-            return Err(format!("sign-in was rejected (HTTP {})", response.status));
+            return Err(oauth_rejection(provider, response.status, &response.body));
         }
         parse_token(&response.body, None)
     }
@@ -1023,6 +1028,19 @@ fn parse_token(body: &str, old_refresh: Option<&str>) -> Result<StoredToken, Str
     Ok(StoredToken { access_token: access_token.to_string(), refresh_token, expires_at: crate::clock::unix_now() + expires_in })
 }
 
+fn oauth_rejection(provider: CalendarProvider, status: u16, body: &str) -> String {
+    let value = serde_json::from_str::<Value>(body).ok();
+    let code = value.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str).unwrap_or("unknown_error");
+    let description = value.as_ref().and_then(|v| v.get("error_description")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let hint = match (provider, code) {
+        (CalendarProvider::Google, "invalid_client") => " Use a Google OAuth client of type Desktop app; web clients require a client secret.",
+        (CalendarProvider::Google, "invalid_grant") => " Start a new sign-in; the code may be used, expired, or its redirect/PKCE verifier may not match.",
+        _ => "",
+    };
+    let detail = description.map(|text| format!(": {text}")).unwrap_or_default();
+    format!("{} sign-in rejected (HTTP {status}: {code}{detail}).{hint}", provider_name(provider))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,5 +1075,13 @@ mod tests {
     #[test]
     fn decodes_oauth_callback_query_values() {
         assert_eq!(parse_query("code=a%2Bb&state=x+y"), vec![("code".into(), "a+b".into()), ("state".into(), "x y".into())]);
+    }
+
+    #[test]
+    fn explains_google_token_exchange_errors_without_exposing_tokens() {
+        let message = oauth_rejection(CalendarProvider::Google, 400, r#"{"error":"invalid_client","error_description":"The OAuth client was not found"}"#);
+        assert!(message.contains("invalid_client"));
+        assert!(message.contains("Desktop app"));
+        assert!(!message.contains("access_token"));
     }
 }

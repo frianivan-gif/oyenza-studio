@@ -13,8 +13,8 @@ use poni_core::geom::palette;
 use poni_core::notes::{CaptureIssue, Problem, Reply};
 
 impl App {
-    /// Each frame while a meeting is recorded: how loud each source is, for
-    /// Oyen's head and the page's bars.
+    /// Each frame while a meeting is recorded: how loud each source is for
+    /// the page's meters.
     pub(super) fn notes_tick(&mut self) {
         if let Some(r) = &self.notes_rec {
             (self.st.notes.mic, self.st.notes.pc) = r.levels();
@@ -143,7 +143,7 @@ impl App {
         }
         if let Some((title, subtitle, good)) = end {
             if !(self.expanded && self.st.page == PageKind::Notes) {
-                let color = if good { crate::oyen::ORANGE } else { palette::TEXT_DIM };
+                let color = if good { palette::BLUE } else { palette::TEXT_DIM };
                 self.st.notify(Icon::Notes, color, title, subtitle, 8.0, Some(crate::state::NoticeAction::OpenPage(PageKind::Notes)));
             }
         }
