@@ -1032,10 +1032,16 @@ fn oauth_rejection(provider: CalendarProvider, status: u16, body: &str) -> Strin
     let value = serde_json::from_str::<Value>(body).ok();
     let code = value.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str).unwrap_or("unknown_error");
     let description = value.as_ref().and_then(|v| v.get("error_description")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let hint = match (provider, code) {
-        (CalendarProvider::Google, "invalid_client") => " Use a Google OAuth client of type Desktop app; web clients require a client secret.",
-        (CalendarProvider::Google, "invalid_grant") => " Start a new sign-in; the code may be used, expired, or its redirect/PKCE verifier may not match.",
-        _ => "",
+    let missing_google_client_secret = provider == CalendarProvider::Google
+        && description.is_some_and(|text| text.to_ascii_lowercase().contains("client_secret"));
+    let hint = if missing_google_client_secret {
+        " This desktop app needs a Google OAuth client of type Desktop app; replace the client ID instead of adding a web client secret."
+    } else {
+        match (provider, code) {
+            (CalendarProvider::Google, "invalid_client") => " Use a Google OAuth client of type Desktop app; web clients require a client secret.",
+            (CalendarProvider::Google, "invalid_grant") => " Start a new sign-in; the code may be used, expired, or its redirect/PKCE verifier may not match.",
+            _ => "",
+        }
     };
     let detail = description.map(|text| format!(": {text}")).unwrap_or_default();
     format!("{} sign-in rejected (HTTP {status}: {code}{detail}).{hint}", provider_name(provider))

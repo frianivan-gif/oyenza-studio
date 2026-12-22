@@ -9,8 +9,9 @@
 //! (several MB of DLLs and a graph thread) for one microphone, and its level
 //! meter needs a frame node read through COM interop. Shared mode records in
 //! Windows' mix format (usually 48 kHz float stereo), so
-//! `poni_core::ielts::Downmix` averages the channels and resamples to 16 kHz
-//! itself, the same on every PC (and under Wine).
+//! `poni_core::ielts::Downmix` selects the strongest microphone channel (so an
+//! array's capsules cannot cancel each other) and resamples to 16 kHz itself,
+//! the same on every PC (and under Wine).
 //!
 //! One thread, `poni-mic`, exists only while recording: [`Mic::start`]
 //! starts it and [`Mic::stop`] (or dropping the `Mic`) ends it. It wakes
@@ -286,7 +287,11 @@ fn record(d: &mut Device, wav: &mut WavWriter, shared: &Shared) -> Result<(), Mi
                 d.downmix.silence(n as usize, &mut pcm);
             } else {
                 let bytes = unsafe { std::slice::from_raw_parts(data, n as usize * d.block) };
-                d.downmix.push(bytes, &mut pcm);
+                // A microphone array may expose opposite-phase channels;
+                // averaging them can erase speech. Keep the strongest physical
+                // channel instead. Playback loopback still uses the average in
+                // the Notes recorder, where channels are a program mix.
+                d.downmix.push_loudest(bytes, &mut pcm);
             }
             unsafe { d.capture.ReleaseBuffer(n) }.map_err(|e| mic_error("the microphone went away", &e))?;
             wav.write(&pcm).map_err(|e| MicError::Failed(format!("can't write the answer ({e})")))?;

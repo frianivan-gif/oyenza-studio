@@ -196,15 +196,15 @@ fn draw_listening(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let y = para(ui, Rect::new(r.x, y + 4.0, r.w, 40.0), "The recording stays on this laptop. Stop when the meeting ends.", palette::TEXT_DIM) + 14.0;
     let row = METER_ROW;
     let rows = [
-        ("You", "microphone", st.notes.mic_on, st.notes.mic, st.ui.notes_mic_muted, NotesCmd::ToggleMicMute, "notes.mute-you"),
-        ("The call", OWN_SOUND, st.notes.pc_on, st.notes.pc, st.ui.notes_pc_muted, NotesCmd::TogglePcMute, "notes.mute-call"),
+        ("You", "microphone", Icon::Mic, st.notes.mic_on, st.notes.mic, st.ui.notes_mic_muted, NotesCmd::ToggleMicMute, "notes.mute-you"),
+        ("The call", OWN_SOUND, if st.ui.notes_pc_muted { Icon::VolumeMute } else { Icon::Volume }, st.notes.pc_on, st.notes.pc, st.ui.notes_pc_muted, NotesCmd::TogglePcMute, "notes.mute-call"),
     ];
-    for (i, (name, source, on, level, muted, command, id)) in rows.into_iter().enumerate() {
+    for (i, (name, source, icon, on, level, muted, command, id)) in rows.into_iter().enumerate() {
         let ry = y + i as f32 * row;
         let label = TextStyle::footnote().weight(Weight::Semibold);
         ui.c.text(name, Rect::new(r.x, ry, 70.0, 16.0), &label);
         let toggle = if muted { "Unmute" } else { "Mute" };
-        let toggle_w = ui.pill_width(toggle, false, true);
+        let toggle_w = ui.pill_width(toggle, true, true);
         let toggle_x = r.right() - toggle_w;
         let bar = Rect::new(r.x + 74.0, ry + 5.0, (toggle_x - r.x - 82.0).max(0.0), BAR_H);
         if on && !muted {
@@ -218,7 +218,7 @@ fn draw_listening(ui: &mut Ui, st: &mut AppState, r: Rect) {
             let off = format!("No {source}");
             ui.c.text(&off, Rect::new(bar.x, ry, bar.w, 16.0), &TextStyle::footnote().color(palette::TEXT_FAINT));
         }
-        if ui.pill(wid(id), Rect::new(toggle_x, ry - 5.0, toggle_w, PILL_SMALL), toggle, None, if muted { PillStyle::Primary(ACCENT) } else { PillStyle::Utility }).clicked {
+        if ui.pill(wid(id), Rect::new(toggle_x, ry - 5.0, toggle_w, PILL_SMALL), toggle, Some(icon), if muted { PillStyle::Primary(ACCENT) } else { PillStyle::Utility }).clicked {
             st.cmd(Command::Notes(command));
         }
     }

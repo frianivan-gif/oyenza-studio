@@ -896,7 +896,8 @@ impl Biquad {
 }
 
 /// Turns the microphone's frames (any rate, channels and sample format)
-/// into 16 kHz mono 16-bit: the channels averaged, a 4th-order low-pass
+/// into 16 kHz mono 16-bit: the channels averaged (or one selected with
+/// [`Downmix::push_loudest`] for a microphone array), a 4th-order low-pass
 /// under 8 kHz (so nothing above it folds back into the speech), then
 /// linear interpolation to 16 kHz. It keeps its place across packets, so
 /// packets of any size give the same samples.
@@ -928,6 +929,45 @@ impl Downmix {
         for frame in bytes.chunks_exact(size * channels) {
             let sum: f32 = frame.chunks_exact(size).map(|s| self.format.read(s)).sum();
             self.feed(sum / channels as f32, out);
+        }
+        peak(&out[start..])
+    }
+
+    /// Push the strongest channel from an interleaved microphone packet.
+    ///
+    /// Microphone arrays can expose channels whose phase is different enough
+    /// that averaging them makes speech almost disappear. Pick one physical
+    /// channel for the packet instead. The selection is based on its energy,
+    /// so it is stable for the short packet and allocates nothing on the
+    /// capture thread. The ordinary average remains right for playback
+    /// loopback, where channels are the left/right program mix.
+    pub fn push_loudest(&mut self, bytes: &[u8], out: &mut Vec<i16>) -> f32 {
+        let (size, channels) = (self.format.bytes(), self.channels);
+        if channels <= 1 || channels > 32 {
+            return self.push(bytes, out);
+        }
+
+        let mut energy = [0.0f32; 32];
+        for frame in bytes.chunks_exact(size * channels) {
+            for (channel, sample) in frame.chunks_exact(size).enumerate() {
+                let value = self.format.read(sample);
+                if value.is_finite() {
+                    energy[channel] += value * value;
+                }
+            }
+        }
+        let channel = energy[..channels]
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(channel, _)| channel)
+            .unwrap_or(0);
+
+        let start = out.len();
+        for frame in bytes.chunks_exact(size * channels) {
+            let offset = channel * size;
+            let value = self.format.read(&frame[offset..offset + size]);
+            self.feed(if value.is_finite() { value } else { 0.0 }, out);
         }
         peak(&out[start..])
     }
@@ -2023,6 +2063,29 @@ mod tests {
         d.push(&pcm, &mut out);
         assert!((out.len() as i64 - 16_000).abs() <= 1, "{}", out.len());
         assert!((freq(&out) - 500.0).abs() < 5.0);
+    }
+
+    #[test]
+    fn downmix_loudest_channel_keeps_a_mic_array_signal() {
+        // A four-channel array can contain opposite-phase channels. Averaging
+        // those channels erases the voice; selecting the strongest one keeps it.
+        let mut bytes = Vec::new();
+        for i in 0..48_000 {
+            let value = (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5;
+            bytes.extend(value.to_le_bytes());
+            bytes.extend((-value).to_le_bytes());
+            bytes.extend(0.0f32.to_le_bytes());
+            bytes.extend(0.0f32.to_le_bytes());
+        }
+
+        let mut average = Downmix::new(48_000, 4, SampleFormat::F32);
+        let mut averaged = Vec::new();
+        average.push(&bytes, &mut averaged);
+        let mut loudest = Downmix::new(48_000, 4, SampleFormat::F32);
+        let mut selected = Vec::new();
+        let level = loudest.push_loudest(&bytes, &mut selected);
+        assert!(peak(&averaged[800..]) < 0.02, "averaged peak {}", peak(&averaged[800..]));
+        assert!(level > 0.4, "selected peak {level}");
     }
 
     #[test]

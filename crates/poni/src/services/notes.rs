@@ -246,7 +246,11 @@ impl Source {
                     d.downmix.silence(n as usize, &mut self.pcm);
                 } else {
                     let bytes = unsafe { std::slice::from_raw_parts(data, n as usize * d.block) };
-                    d.downmix.push(bytes, &mut self.pcm);
+                    if self.flow == eCapture {
+                        d.downmix.push_loudest(bytes, &mut self.pcm);
+                    } else {
+                        d.downmix.push(bytes, &mut self.pcm);
+                    }
                 }
                 unsafe { d.capture.ReleaseBuffer(n) }?;
             }
@@ -685,6 +689,7 @@ fn transcribe(job: &Job, sink: &EventSink) -> Result<Vec<poni_core::notes::Line>
         let _ = fs::remove_file(&output_json);
         let mut command = ProcessCommand::new(&cli);
         command
+            .stdin(Stdio::null())
             .arg("-m")
             .arg(&model)
             .arg("-f")
@@ -711,9 +716,18 @@ fn transcribe(job: &Job, sink: &EventSink) -> Result<Vec<poni_core::notes::Line>
             crate::pwarn!("notes: whisper exited unsuccessfully on part {}", index + 1);
             return Err(Problem::WhisperFailed);
         }
-        let body = fs::read_to_string(&output_json).map_err(|_| Problem::WhisperFailed)?;
-        let value: Value = serde_json::from_str(&body).map_err(|_| Problem::WhisperFailed)?;
-        let segments = value["transcription"].as_array().or_else(|| value["segments"].as_array()).ok_or(Problem::WhisperFailed)?;
+        let body = fs::read_to_string(&output_json).map_err(|e| {
+            crate::pwarn!("notes: Whisper produced no JSON for part {} ({e})", index + 1);
+            Problem::WhisperFailed
+        })?;
+        let value: Value = serde_json::from_str(&body).map_err(|e| {
+            crate::pwarn!("notes: Whisper JSON was invalid for part {} ({e})", index + 1);
+            Problem::WhisperFailed
+        })?;
+        let segments = value["transcription"].as_array().or_else(|| value["segments"].as_array()).ok_or_else(|| {
+            crate::pwarn!("notes: Whisper JSON had no transcript segments for part {}", index + 1);
+            Problem::WhisperFailed
+        })?;
         for segment in segments {
             let text = clean_text(segment["text"].as_str().unwrap_or_default());
             if text.is_empty() {
@@ -769,22 +783,49 @@ fn whisper_cli() -> Option<PathBuf> {
                 return Some(path);
             }
             if zip.is_file() {
-                let _ = fs::create_dir_all(&runtime);
-                let mut command = ProcessCommand::new("powershell.exe");
-                // With `powershell.exe -Command <string>`, later process
-                // arguments aren't exposed through `$args`. Give the paths
-                // to the child explicitly so spaces in the folders are safe.
-                command
-                    .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Expand-Archive -LiteralPath $env:PONI_NOTES_RUNTIME_ZIP -DestinationPath $env:PONI_NOTES_RUNTIME_DIR -Force"])
-                    .env("PONI_NOTES_RUNTIME_ZIP", &zip)
-                    .env("PONI_NOTES_RUNTIME_DIR", &runtime);
-                #[cfg(windows)]
-                command.creation_flags(CREATE_NO_WINDOW.0);
-                let status = command.status().ok()?;
-                if status.success() {
-                    if let Some(path) = find_named(&runtime) {
-                        return Some(path);
+                match fs::create_dir_all(&runtime) {
+                    Ok(()) => {
+                        // Use the system PowerShell by absolute path when it
+                        // exists. `-WindowStyle Hidden` and CREATE_NO_WINDOW
+                        // cover both console-host behaviours on Windows.
+                        let powershell = std::env::var_os("SystemRoot")
+                            .map(PathBuf::from)
+                            .map(|root| root.join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+                            .filter(|path| path.is_file())
+                            .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+                        let mut command = ProcessCommand::new(powershell);
+                        // With `powershell.exe -Command <string>`, later process
+                        // arguments aren't exposed through `$args`. Give the paths
+                        // to the child explicitly so spaces in the folders are safe.
+                        command
+                            .args([
+                                "-NoLogo",
+                                "-NoProfile",
+                                "-NonInteractive",
+                                "-WindowStyle",
+                                "Hidden",
+                                "-ExecutionPolicy",
+                                "Bypass",
+                                "-Command",
+                                "Expand-Archive -LiteralPath $env:PONI_NOTES_RUNTIME_ZIP -DestinationPath $env:PONI_NOTES_RUNTIME_DIR -Force",
+                            ])
+                            .env("PONI_NOTES_RUNTIME_ZIP", &zip)
+                            .env("PONI_NOTES_RUNTIME_DIR", &runtime)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null());
+                        #[cfg(windows)]
+                        command.creation_flags(CREATE_NO_WINDOW.0);
+                        match command.status() {
+                            Ok(status) if status.success() => {}
+                            Ok(status) => crate::pwarn!("notes: Whisper runtime extraction exited {status}"),
+                            Err(e) => crate::pwarn!("notes: Whisper runtime extraction could not start ({e})"),
+                        }
+                        if let Some(path) = find_named(&runtime) {
+                            return Some(path);
+                        }
                     }
+                    Err(e) => crate::pwarn!("notes: could not prepare Whisper runtime ({e})"),
                 }
             }
         }
