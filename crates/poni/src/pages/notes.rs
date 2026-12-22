@@ -142,11 +142,16 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
         "Record your microphone and your PC's sound, so a call in Meet, Zoom or Teams is heard with no bot joining. Stop when it's over: Whisper transcribes locally and ChatGPT makes the report in your Documents folder."
     };
     let y = para(ui, Rect::new(r.x, y + 6.0, r.w, 64.0), body, palette::TEXT_DIM);
-    let activate_w = ui.pill_width("Activate ChatGPT", true, true);
-    if ui.pill(wid("notes.activate"), Rect::new(r.x, y + 8.0, activate_w, PILL_SMALL), "Activate ChatGPT", Some(Icon::Open), PillStyle::Primary(ACCENT)).clicked {
+    let (label, icon, style, hint, can_activate) = match (st.ui.notes_codex, st.ui.notes_codex_waiting) {
+        (Some(true), _) => ("ChatGPT active", Some(Icon::Check), PillStyle::Primary(palette::GREEN), "Ready to write meeting reports.", false),
+        (_, true) => ("Signing in…", Some(Icon::Open), PillStyle::Primary(ACCENT), "Finish sign-in in the browser, then return here.", false),
+        _ => ("Activate ChatGPT", Some(Icon::Open), PillStyle::Primary(ACCENT), "Reuses an active ChatGPT browser session; otherwise opens its normal sign-in.", true),
+    };
+    let activate_w = ui.pill_width(label, icon.is_some(), true);
+    if ui.pill(wid("notes.activate"), Rect::new(r.x, y + 8.0, activate_w, PILL_SMALL), label, icon, style).clicked && can_activate {
         st.cmd(Command::Notes(NotesCmd::ActivateChatGPT));
     }
-    ui.c.text("Reuses an active ChatGPT browser session; otherwise opens its normal sign-in.", Rect::new(r.x + activate_w + 10.0, y + 8.0, (r.w - activate_w - 10.0).max(0.0), 30.0), &TextStyle::caption().color(palette::TEXT_FAINT).wrap().top());
+    ui.c.text(hint, Rect::new(r.x + activate_w + 10.0, y + 8.0, (r.w - activate_w - 10.0).max(0.0), 30.0), &TextStyle::caption().color(palette::TEXT_FAINT).wrap().top());
     let y = y + 8.0 + PILL_SMALL;
     let foot = Rect::new(r.x, r.bottom() - PILL_SMALL - 6.0, r.w, PILL_SMALL);
     // Only what the line shows: a meeting's transcript can run to thousands of lines.

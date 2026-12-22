@@ -725,6 +725,16 @@ pub fn codex_ready() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Check the Notes sign-in without blocking the UI thread. This is a one-shot
+/// check when the Notes page opens, or when the person returns from sign-in;
+/// it deliberately does not poll while the island is idle.
+pub fn check_codex(sink: &EventSink) {
+    let sink = sink.clone();
+    let _ = std::thread::Builder::new().name("poni-notes-auth".into()).spawn(move || {
+        sink.send(AppEvent::NotesCodex(codex_ready()));
+    });
+}
+
 fn codex_auth_path() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("CODEX_HOME").filter(|p| !p.as_os_str().is_empty()) {
         return Some(PathBuf::from(home).join("auth.json"));

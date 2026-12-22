@@ -373,6 +373,10 @@ pub struct PageUiState {
     pub notes_saved_at: f64,
     pub notes_note: Option<(String, f64)>,
     pub notes_kept: bool,
+    /// Whether the Codex CLI can write Notes reports (None = not checked yet).
+    pub notes_codex: Option<bool>,
+    /// The sign-in flow was opened and is waiting for the browser to finish.
+    pub notes_codex_waiting: bool,
     /// The Pro add-on whose "what it does" page shows on the Add-ons page.
     pub addon_about: Option<&'static str>,
 }

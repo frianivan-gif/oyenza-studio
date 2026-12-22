@@ -406,6 +406,11 @@ pub struct App {
     pub(crate) notes_api: Option<(String, String)>,
     /// A local Whisper add-on is downloading before the stopped recording can run.
     notes_model_waiting: bool,
+    /// The Notes page was visible at the last tick; used to start one auth check
+    /// when it opens, rather than doing work at rest.
+    notes_codex_shown: bool,
+    /// A Notes auth check is running off the UI thread.
+    notes_codex_checking: bool,
     /// The self-test runs (for the whole run: `selftest` itself is taken out
     /// while a step runs), and its IELTS turn is under way.
     in_selftest: bool,
@@ -689,6 +694,8 @@ impl App {
             notes_started: Default::default(),
             notes_api: None,
             notes_model_waiting: false,
+            notes_codex_shown: false,
+            notes_codex_checking: false,
             in_selftest: selftest.is_some(),
             ielts_turn: false,
             glass_moving: false,
@@ -2691,7 +2698,15 @@ impl App {
                 // The readout and its peeks first, then whether the island shows.
                 self.sync_game();
             }
-            AppEvent::Foreground => self.start_raises(),
+            AppEvent::Foreground => {
+                self.start_raises();
+                // Sign-in is a browser/console flow. Recheck when another
+                // window returns the foreground, but only while Notes asked
+                // us to wait for that flow.
+                if self.st.ui.notes_codex_waiting && self.notes_codex_shown {
+                    self.check_notes_codex();
+                }
+            }
             AppEvent::TopWindows(places) => {
                 // The self-test puts its own window under the island.
                 if self.selftest.is_none() {
@@ -2856,6 +2871,15 @@ impl App {
             }
             AppEvent::VoiceEnded => {}
             AppEvent::Notes(reply) => self.notes_reply(*reply),
+            AppEvent::NotesCodex(ready) => {
+                self.notes_codex_checking = false;
+                if ready {
+                    self.st.ui.notes_codex = Some(true);
+                    self.st.ui.notes_codex_waiting = false;
+                } else if !self.st.ui.notes_codex_waiting {
+                    self.st.ui.notes_codex = Some(false);
+                }
+            }
             AppEvent::NotesStopped(issue) => {
                 pwarn!("notes: the recording stopped by itself ({issue:?})");
                 self.notes_stop();
@@ -4695,9 +4719,30 @@ impl App {
     /// Each frame while a meeting is recorded: how loud each source is, for
     /// Oyen's head and the page's bars.
     fn notes_tick(&mut self) {
+        let shown = self.expanded
+            && self.st.page == PageKind::Notes
+            && self.st.notes_on()
+            && !self.locked
+            && !self.display_off
+            && !self.fullscreen_hidden;
+        if shown && !self.notes_codex_shown {
+            self.st.ui.notes_codex = None;
+            self.st.ui.notes_codex_waiting = false;
+            self.check_notes_codex();
+        }
+        self.notes_codex_shown = shown;
         if let Some(r) = &self.notes_rec {
             (self.st.notes.mic, self.st.notes.pc) = r.levels();
         }
+    }
+
+    /// Ask once whether Notes can use the signed-in Codex CLI.
+    fn check_notes_codex(&mut self) {
+        if self.notes_codex_checking || self.selftest.is_some() {
+            return;
+        }
+        self.notes_codex_checking = true;
+        services::notes::check_codex(&self.sink);
     }
 
     /// A press on the Notes page.
@@ -4708,7 +4753,12 @@ impl App {
             NotesCmd::Start => self.notes_start(),
             NotesCmd::Stop => self.notes_stop(),
             NotesCmd::Retry => self.notes_send(),
-            NotesCmd::ActivateChatGPT => self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex)),
+            NotesCmd::ActivateChatGPT => {
+                self.st.ui.notes_codex = None;
+                self.st.ui.notes_codex_waiting = true;
+                self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex));
+                self.check_notes_codex();
+            }
             NotesCmd::Discard => {
                 self.notes_take = None;
                 self.notes_model_waiting = false;

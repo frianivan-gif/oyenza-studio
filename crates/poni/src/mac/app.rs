@@ -1842,6 +1842,9 @@ impl App {
             }
             AppEvent::MicFailed(why) => self.ielts_mic_failed(why),
             AppEvent::Notes(reply) => self.notes_reply(*reply),
+            // Windows shows this on the Notes page; the Mac app does not run
+            // the Codex auth check yet, but must accept the shared event.
+            AppEvent::NotesCodex(_) => {}
             AppEvent::NotesStopped(issue) => self.notes_stopped(issue),
             AppEvent::Update(services::update::UpdateEvent::Checked(r)) => {
                 let open = self.updater.as_mut().is_some_and(|u| u.checked(&mut self.st, r, crate::updates::unix_now()));
