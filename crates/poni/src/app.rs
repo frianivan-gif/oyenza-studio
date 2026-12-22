@@ -2856,6 +2856,7 @@ impl App {
             }
             AppEvent::VoiceEnded => {}
             AppEvent::Notes(reply) => self.notes_reply(*reply),
+            AppEvent::NotesCodex(ready) => self.st.ui.notes_codex_ready = Some(ready),
             AppEvent::NotesStopped(issue) => {
                 pwarn!("notes: the recording stopped by itself ({issue:?})");
                 self.notes_stop();
@@ -2921,6 +2922,10 @@ impl App {
                 self.st.page = PageKind::Record;
             } else if self.st.page == PageKind::Record && !self.st.record_on() {
                 self.st.page = pages::first_tab(&self.st);
+            }
+            if self.st.page == PageKind::Notes && self.st.ui.notes_codex_ready.is_none() && self.selftest.is_none() {
+                let _ = services::notes::output_dir();
+                services::notes::check_codex(&self.sink);
             }
             if self.st.page == PageKind::Oyenza {
                 self.oyenza(OyenzaCmd::Refresh);
@@ -4708,7 +4713,32 @@ impl App {
             NotesCmd::Start => self.notes_start(),
             NotesCmd::Stop => self.notes_stop(),
             NotesCmd::Retry => self.notes_send(),
-            NotesCmd::ActivateChatGPT => self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex)),
+            NotesCmd::SignInCodex => {
+                self.st.ui.notes_codex_ready = None;
+                self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex));
+            }
+            NotesCmd::CheckCodex => {
+                self.st.ui.notes_codex_ready = None;
+                services::notes::check_codex(&self.sink);
+            }
+            NotesCmd::ToggleMicMute => {
+                self.st.ui.notes_mic_muted = !self.st.ui.notes_mic_muted;
+                if let Some(recording) = &self.notes_rec {
+                    recording.mute_mic(self.st.ui.notes_mic_muted);
+                }
+            }
+            NotesCmd::TogglePcMute => {
+                self.st.ui.notes_pc_muted = !self.st.ui.notes_pc_muted;
+                if let Some(recording) = &self.notes_rec {
+                    recording.mute_pc(self.st.ui.notes_pc_muted);
+                }
+            }
+            NotesCmd::SetTranscriptLang(lang) => {
+                if self.st.settings.notes_lang != lang {
+                    self.st.settings.notes_lang = lang;
+                    self.save_settings();
+                }
+            }
             NotesCmd::Discard => {
                 self.notes_take = None;
                 self.notes_model_waiting = false;
@@ -4720,11 +4750,11 @@ impl App {
             NotesCmd::Done => self.st.notes.reset(),
             NotesCmd::Open => {
                 if let Some(last) = &self.st.notes.last {
-                    crate::shell::open(&last.file);
+                    crate::shell::open_notes(&last.file);
                 }
             }
             NotesCmd::Folder => {
-                let dir = crate::paths::notes_dir();
+                let dir = services::notes::output_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 crate::shell::open(&dir.to_string_lossy());
             }
@@ -4743,6 +4773,8 @@ impl App {
         if self.notes_rec.is_some() || self.notes_take.is_some() {
             return;
         }
+        self.st.ui.notes_mic_muted = false;
+        self.st.ui.notes_pc_muted = false;
         // Whatever an earlier meeting left (the app closed on it) goes first.
         services::notes::clear_audio(None);
         let now = self.st.now;
@@ -4801,7 +4833,7 @@ impl App {
             return;
         }
         self.st.notes.stopped(take.parts.len() as u32, take.secs);
-        let job = services::notes::Job { take, started: self.notes_started, lang: poni_core::notes::Lang::Auto, api: self.notes_api.clone(), out: crate::paths::notes_dir(), live: None };
+        let job = services::notes::Job { take, started: self.notes_started, lang: self.st.settings.notes_lang, api: self.notes_api.clone(), out: services::notes::output_dir(), live: None };
         services::notes::send(job, &self.sink);
     }
 
@@ -4824,7 +4856,6 @@ impl App {
             self.notes_take = None;
             self.notes_model_waiting = false;
             self.st.ui.notes_kept = false;
-            self.st.ui.notes_saved_at = now;
         }
         if let Some((title, subtitle, good)) = end {
             if !(self.expanded && self.st.page == PageKind::Notes) {
@@ -4887,6 +4918,11 @@ impl App {
             self.set_sysmon(p == PageKind::System && self.expanded);
             if self.text_focus {
                 self.blur_text();
+            }
+            if p == PageKind::Notes && self.selftest.is_none() {
+                let _ = services::notes::output_dir();
+                self.st.ui.notes_codex_ready = None;
+                services::notes::check_codex(&self.sink);
             }
             if p == PageKind::Oyenza {
                 self.oyenza(OyenzaCmd::Refresh);

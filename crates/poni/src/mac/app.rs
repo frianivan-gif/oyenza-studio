@@ -1842,6 +1842,7 @@ impl App {
             }
             AppEvent::MicFailed(why) => self.ielts_mic_failed(why),
             AppEvent::Notes(reply) => self.notes_reply(*reply),
+            AppEvent::NotesCodex(ready) => self.st.ui.notes_codex_ready = Some(ready),
             AppEvent::NotesStopped(issue) => self.notes_stopped(issue),
             AppEvent::Update(services::update::UpdateEvent::Checked(r)) => {
                 let open = self.updater.as_mut().is_some_and(|u| u.checked(&mut self.st, r, crate::updates::unix_now()));
@@ -2729,6 +2730,10 @@ impl App {
                 // The download pill opens on its page.
                 self.st.page = PageKind::Downloads;
             }
+            if self.st.page == PageKind::Notes && self.st.ui.notes_codex_ready.is_none() && self.smoke.is_none() {
+                let _ = services::notes::output_dir();
+                services::notes::check_codex(&self.sink);
+            }
         }
         self.request_frame();
     }
@@ -2845,6 +2850,11 @@ impl App {
             }
             if self.text_focus {
                 self.blur_text();
+            }
+            if p == PageKind::Notes && self.smoke.is_none() {
+                let _ = services::notes::output_dir();
+                self.st.ui.notes_codex_ready = None;
+                services::notes::check_codex(&self.sink);
             }
         }
     }

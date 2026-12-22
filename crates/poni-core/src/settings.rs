@@ -1,6 +1,7 @@
 //! User settings, stored as JSON next to the data store.
 
 use crate::ielts::Spice;
+use crate::notes::Lang;
 use crate::pomodoro::PomodoroConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -147,6 +148,9 @@ pub struct Settings {
     /// to Soniox while it is recorded, and the words show as people talk.
     /// Off until the person turns it on (`poni_core::notes_live`).
     pub notes_live: bool,
+    /// Whisper's preferred language for meeting transcripts. Indonesian is
+    /// the default; Auto is useful for meetings that switch languages.
+    pub notes_lang: Lang,
 }
 
 /// What the AI tab shows and whether it gives heads-up notices.
@@ -300,6 +304,7 @@ impl Default for Settings {
             notifications: crate::notifications::NotificationSettings::default(),
             ielts_spice: Spice::default(),
             notes_live: false,
+            notes_lang: Lang::Id,
         }
     }
 }

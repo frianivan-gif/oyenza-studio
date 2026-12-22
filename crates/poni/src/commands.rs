@@ -168,7 +168,7 @@ pub enum IeltsCmd {
 /// The Notes page's buttons (the Meeting notes add-on).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotesCmd {
-    /// Take notes: Oyen starts listening.
+    /// Take notes: recording starts.
     Start,
     /// Stop: the meeting is over, its notes get written.
     Stop,
@@ -183,8 +183,16 @@ pub enum NotesCmd {
     Copy,
     /// Back to Take notes.
     Done,
-    /// Open Codex's own ChatGPT sign-in flow in a visible console.
-    ActivateChatGPT,
+    /// Open Codex's ChatGPT sign-in flow in a visible console.
+    SignInCodex,
+    /// Recheck Codex's sign-in after the person returns from the console.
+    CheckCodex,
+    /// Toggle the microphone in or out of the current recording.
+    ToggleMicMute,
+    /// Toggle the computer's sound in or out of the current recording.
+    TogglePcMute,
+    /// Pick Whisper's language for the next transcript.
+    SetTranscriptLang(poni_core::notes::Lang),
 }
 
 #[derive(Clone, Debug, PartialEq)]

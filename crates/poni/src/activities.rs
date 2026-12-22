@@ -34,8 +34,7 @@ pub enum Activity {
     Recording,
     /// The Downloader add-on: how far its downloads are.
     Download,
-    /// Meeting notes: Oyen listening (his head moving with the voices, the
-    /// red dot and the time), then writing the notes.
+    /// Meeting notes: the notes icon, red dot and elapsed time, then report writing.
     Notes,
 }
 
@@ -114,12 +113,12 @@ const DOWNLOAD_W: f32 = 96.0;
 const DOWNLOAD_MANY_W: f32 = 112.0;
 /// The capsule under the download count.
 const COUNT_FILL: Color = Color::white(0.16);
-/// A meeting being taken down: Oyen's head, the dot and the time; then
-/// Oyen with "Writing notes".
+/// A meeting being taken down: the notes icon, the dot and the time; then
+/// "Writing notes".
 const NOTES_W: f32 = 124.0;
 const NOTES_LONG_W: f32 = 140.0;
 const NOTES_WRITING_W: f32 = 170.0;
-const NOTES_HEAD_W: f32 = 24.0;
+const NOTES_MARK_W: f32 = 24.0;
 
 /// Modes with the same key share content (no cross-fade between them).
 pub fn content_key(m: &Mode) -> u32 {
@@ -375,6 +374,11 @@ pub fn next_wake(m: &Mode, st: &AppState) -> Option<f64> {
         // on battery saver, and Oyen's when his notes are gone.
         if let Some(t) = crate::pill::lyric::next_wake(st) {
             consider(t);
+        }
+    }
+    if *m == Mode::Activity(Activity::Notes) && st.notes.listening() {
+        if let Some(after) = st.notes.next_second(now) {
+            consider(now + after);
         }
     }
     if let Some(t) = crate::pill::next_wake(m, st) {
@@ -670,17 +674,13 @@ fn notes_w(st: &AppState) -> f32 {
     }
 }
 
-/// Oyen's head on the left, listening (it lifts with the voices) or
-/// writing; then the red dot and the time, or "Writing notes". In every
-/// theme: the notes are his.
+/// The notes icon on the left, listening or writing; then the red dot and the
+/// time, or "Writing notes".
 fn draw_notes(ui: &mut Ui, st: &AppState, body: Rect) {
     let cy = body.center().y;
     let listening = st.notes.listening();
-    let what = if listening { crate::oyen::Coach::Listen { level: st.notes.mic.max(st.notes.pc) } } else { crate::oyen::Coach::Write };
-    crate::oyen::coach(ui.c, Point::new(body.x + 12.0 + NOTES_HEAD_W / 2.0, cy - 1.0), NOTES_HEAD_W, ui.now, what);
-    // The head follows the voices, and the pencil its line.
-    ui.request_live();
-    let x = body.x + 12.0 + NOTES_HEAD_W + 8.0;
+    ui.c.icon(Icon::Notes, Rect::from_center(Point::new(body.x + 12.0 + NOTES_MARK_W / 2.0, cy), NOTES_MARK_W, NOTES_MARK_W), palette::TEXT_DIM);
+    let x = body.x + 12.0 + NOTES_MARK_W + 8.0;
     if listening {
         ui.c.fill_circle(Point::new(x + 5.0, cy), 5.0, palette::RED);
         let ts = TextStyle::body().weight(Weight::Semibold).tabular().color(palette::TEXT);

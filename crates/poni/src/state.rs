@@ -367,12 +367,15 @@ pub struct PageUiState {
     pub downloads: crate::pages::downloads::DownloadsUi,
     /// The AI tab's own state while it shows (`pages::usage`).
     pub usage: crate::pages::usage::UsageUi,
-    /// The Notes page: when the last notes were saved (Oyen's tick), a short
-    /// line beside them until a time ("Copied"), and whether a recording is
-    /// kept on this PC for Try again.
-    pub notes_saved_at: f64,
+    /// A short line beside Notes buttons until a time ("Copied").
     pub notes_note: Option<(String, f64)>,
     pub notes_kept: bool,
+    /// Whether the Codex CLI can use its ChatGPT sign-in. Read only while
+    /// Notes is open, and checked again when the person asks.
+    pub notes_codex_ready: Option<bool>,
+    /// The current Notes recording's two audio-source mute switches.
+    pub notes_mic_muted: bool,
+    pub notes_pc_muted: bool,
     /// The Pro add-on whose "what it does" page shows on the Add-ons page.
     pub addon_about: Option<&'static str>,
 }

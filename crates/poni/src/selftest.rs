@@ -988,7 +988,6 @@ fn seed_notes(st: &mut AppState, scene: Scene, now: f64) {
         Scene::NotesReady => {
             st.notes.reply(Reply::Saved(Box::new(sample_notes())), now);
             // Oyen's tick long since drawn: at rest in the picture.
-            st.ui.notes_saved_at = f64::NEG_INFINITY;
         }
         _ => {}
     }

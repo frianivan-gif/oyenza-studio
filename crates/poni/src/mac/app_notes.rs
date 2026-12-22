@@ -28,7 +28,32 @@ impl App {
             NotesCmd::Start => self.notes_start(),
             NotesCmd::Stop => self.notes_stop(),
             NotesCmd::Retry => self.notes_send(),
-            NotesCmd::ActivateChatGPT => self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex)),
+            NotesCmd::SignInCodex => {
+                self.st.ui.notes_codex_ready = None;
+                self.usage_cmd(UsageCmd::SignIn(studio_usage::ProviderId::Codex));
+            }
+            NotesCmd::CheckCodex => {
+                self.st.ui.notes_codex_ready = None;
+                services::notes::check_codex(&self.sink);
+            }
+            NotesCmd::ToggleMicMute => {
+                self.st.ui.notes_mic_muted = !self.st.ui.notes_mic_muted;
+                if let Some(recording) = &self.notes_rec {
+                    recording.mute_mic(self.st.ui.notes_mic_muted);
+                }
+            }
+            NotesCmd::TogglePcMute => {
+                self.st.ui.notes_pc_muted = !self.st.ui.notes_pc_muted;
+                if let Some(recording) = &self.notes_rec {
+                    recording.mute_pc(self.st.ui.notes_pc_muted);
+                }
+            }
+            NotesCmd::SetTranscriptLang(lang) => {
+                if self.st.settings.notes_lang != lang {
+                    self.st.settings.notes_lang = lang;
+                    self.save_settings();
+                }
+            }
             NotesCmd::Discard => {
                 self.notes_take = None;
                 self.notes_model_waiting = false;
@@ -44,7 +69,7 @@ impl App {
                 }
             }
             NotesCmd::Folder => {
-                let dir = paths::notes_dir();
+                let dir = services::notes::output_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 services::open(&dir.to_string_lossy());
             }
@@ -63,6 +88,8 @@ impl App {
         if self.notes_rec.is_some() || self.notes_take.is_some() {
             return;
         }
+        self.st.ui.notes_mic_muted = false;
+        self.st.ui.notes_pc_muted = false;
         // Whatever an earlier meeting left (the app closed on it) goes first.
         services::notes::clear_audio(None);
         let now = self.st.now;
@@ -117,7 +144,7 @@ impl App {
             return;
         }
         self.st.notes.stopped(take.parts.len() as u32, take.secs);
-        let job = services::notes::Job { take, started: self.notes_started, lang: poni_core::notes::Lang::Auto, api: None, out: paths::notes_dir(), live: None };
+        let job = services::notes::Job { take, started: self.notes_started, lang: self.st.settings.notes_lang, api: None, out: services::notes::output_dir(), live: None };
         services::notes::send(job, &self.sink);
     }
 
@@ -139,7 +166,6 @@ impl App {
             self.notes_take = None;
             self.notes_model_waiting = false;
             self.st.ui.notes_kept = false;
-            self.st.ui.notes_saved_at = now;
         }
         if let Some((title, subtitle, good)) = end {
             if !(self.expanded && self.st.page == PageKind::Notes) {

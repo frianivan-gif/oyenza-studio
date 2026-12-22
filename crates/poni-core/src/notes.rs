@@ -1,4 +1,4 @@
-//! Meeting notes, the Meeting notes add-on: one click and Oyen records the
+//! Meeting notes, the Meeting notes add-on: one click records the
 //! microphone and the PC's own sound together, so a call in Meet, Zoom, Teams
 //! or WhatsApp is heard with nobody joining it; after Stop, local Whisper
 //! transcribes it and the signed-in Codex CLI writes the notes as Markdown on
@@ -12,6 +12,7 @@
 //! `services/notes.rs`.
 
 use crate::datetime::{LocalDateTime, MONTH_SHORT, WEEKDAY_SHORT};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -51,6 +52,16 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    /// Drop microphone samples waiting for the next mixed clock tick.
+    pub fn clear_mic(&mut self) {
+        self.mic.clear();
+    }
+
+    /// Drop computer-sound samples waiting for the next mixed clock tick.
+    pub fn clear_pc(&mut self) {
+        self.pc.clear();
+    }
+
     pub fn push_mic(&mut self, pcm: &[i16]) {
         push(&mut self.mic, pcm);
     }
@@ -105,7 +116,8 @@ pub fn view_url(base: &str, id: &str) -> String {
 }
 
 /// The notes' language: the meeting's own, or always one of these.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Lang {
     #[default]
     Auto,
@@ -310,17 +322,17 @@ impl Problem {
             Problem::Paused => "Meeting notes are paused",
             Problem::DailyCap => "Today's minutes are used up",
             Problem::TooLong => "That meeting is too long",
-            Problem::Busy(_) => "Oyen is swamped",
-            Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Oyen couldn't write the notes",
-            Problem::NothingHeard => "Oyen didn't hear anyone",
+            Problem::Busy(_) => "The notes service is busy",
+            Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Couldn't write the notes",
+            Problem::NothingHeard => "No speech heard",
             Problem::Unfinished => "Your last meeting isn't written up",
             Problem::ProRequired => "Meeting notes are part of Studio Pro",
-            Problem::Offline => "Can't reach Oyenza",
-            Problem::SignedOut => "You're signed out of Oyenza",
+            Problem::Offline => "Can't reach the notes service",
+            Problem::SignedOut => "Sign-in required",
             Problem::WhisperUnavailable => "Local transcription isn't ready",
             Problem::WhisperFailed => "The local transcription failed",
-            Problem::ChatGptSignedOut => "ChatGPT isn't active on this laptop",
-            Problem::ChatGptFailed => "ChatGPT couldn't write the report",
+            Problem::ChatGptSignedOut => "Codex isn't signed in",
+            Problem::ChatGptFailed => "Codex couldn't write the report",
             Problem::Capture(CaptureIssue::MicDenied) => "The microphone is blocked",
             Problem::Capture(CaptureIssue::NoSound) => "No sound to record",
             Problem::Capture(CaptureIssue::Failed) => "Recording stopped",
@@ -331,22 +343,22 @@ impl Problem {
     /// until the notes are saved or it is thrown away.
     pub fn line(self) -> String {
         match self {
-            Problem::Paused => "Oyen is resting. Your recording is kept: try again later.".into(),
+            Problem::Paused => "Meeting notes are paused. Your recording is kept: try again later.".into(),
             Problem::DailyCap => "Your recording is kept. Try again tomorrow.".into(),
             Problem::TooLong => "Meetings up to 3 hours are written up.".into(),
             Problem::Busy(Some(s)) if s > 1 => format!("Your recording is kept. Try again in {s} seconds."),
             Problem::Busy(_) => "Your recording is kept. Try again in a minute.".into(),
             Problem::AiFailed | Problem::Server | Problem::Gone | Problem::TooSlow => "Your recording is kept. Try again.".into(),
             Problem::NothingHeard => "Was the call muted? Check that the bars move next time.".into(),
-            Problem::Unfinished => "Its recording was kept when Oyenza Studio closed. Write it up now, or throw it away.".into(),
-            Problem::ProRequired => "This Oyenza account doesn't have Pro. Your recording is kept.".into(),
+            Problem::Unfinished => "The app closed before the report was written. Your recording is kept: write it up now, or throw it away.".into(),
+            Problem::ProRequired => "Meeting notes require Studio Pro. Your recording is kept.".into(),
             Problem::Offline => "Your recording is kept. Check the internet, then try again.".into(),
-            Problem::SignedOut => "Sign in to Oyenza again: your recording is kept.".into(),
+            Problem::SignedOut => "Sign in again: your recording is kept.".into(),
             Problem::WhisperUnavailable => "The local speech model is still downloading, or whisper-cli is missing. Your recording is kept.".into(),
             Problem::WhisperFailed => "Your recording is kept. Check the local transcription setup, then try again.".into(),
-            Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Activate ChatGPT, then create the report.".into(),
+            Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Sign in to Codex CLI, then create the report.".into(),
             Problem::ChatGptFailed => "Your transcript is kept on this laptop. Check Codex, then try again.".into(),
-            Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on Oyenza Studio in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
+            Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on this app in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
             Problem::Capture(CaptureIssue::MicDenied) => "Turn on microphone access for desktop apps in Windows Settings.".into(),
             Problem::Capture(CaptureIssue::NoSound) => "Plug in a microphone or speakers, then try again.".into(),
             Problem::Capture(CaptureIssue::Failed) => "A sound device went away. What was heard is kept.".into(),
@@ -552,7 +564,7 @@ pub fn markdown(n: &Notes, started: &LocalDateTime, with_transcript: bool) -> St
             md += &format!("**[{}] {}:** {}\n\n", fmt_length(l.t), l.who, l.text);
         }
     }
-    md += "\n---\nNotes created locally by Oyen, in Oyenza Studio\n";
+    md += "\n---\nNotes created locally\n";
     md
 }
 
