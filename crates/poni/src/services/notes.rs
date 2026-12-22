@@ -571,7 +571,7 @@ fn remove_empty_notes_dir(old: &Path) {
     }
 }
 
-/// The PC's Oyenza key (from its sealed file), or the self-test's.
+/// The legacy service key (from its sealed file), or the self-test's.
 pub(crate) fn oyenza_key(api: &Option<(String, String)>) -> Option<String> {
     match api {
         Some((_, k)) => Some(k.clone()),

@@ -358,7 +358,7 @@ impl Problem {
             Problem::WhisperFailed => "Your recording is kept. Check the local transcription setup, then try again.".into(),
             Problem::ChatGptSignedOut => "Your transcript is kept on this laptop. Sign in to Codex CLI, then create the report.".into(),
             Problem::ChatGptFailed => "Your transcript is kept on this laptop. Check Codex, then try again.".into(),
-            Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on this app in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
+            Problem::Capture(CaptureIssue::MicDenied) if cfg!(target_os = "macos") => "Turn on microphone access in System Settings \u{203a} Privacy & Security \u{203a} Microphone.".into(),
             Problem::Capture(CaptureIssue::MicDenied) => "Turn on microphone access for desktop apps in Windows Settings.".into(),
             Problem::Capture(CaptureIssue::NoSound) => "Plug in a microphone or speakers, then try again.".into(),
             Problem::Capture(CaptureIssue::Failed) => "A sound device went away. What was heard is kept.".into(),
@@ -564,7 +564,7 @@ pub fn markdown(n: &Notes, started: &LocalDateTime, with_transcript: bool) -> St
             md += &format!("**[{}] {}:** {}\n\n", fmt_length(l.t), l.who, l.text);
         }
     }
-    md += "\n---\nNotes created locally\n";
+    md += "\n---\nNotes created locally on this laptop\n";
     md
 }
 

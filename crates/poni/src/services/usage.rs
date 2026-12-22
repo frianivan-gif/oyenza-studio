@@ -542,7 +542,7 @@ impl Worker {
     /// tab reads again as the person comes back to it.
     fn sign_in(&self, id: ProviderId) {
         if id == ProviderId::Codex {
-            crate::pinfo!("usage: codex: sign in: codex login");
+            crate::pinfo!("usage: codex: sign in: codex login (browser flow)");
             run_codex_login();
             return;
         }
@@ -897,8 +897,8 @@ fn run_login(program: Option<PathBuf>) {
     crate::shell::run_in_console(program.as_deref().unwrap_or("claude".as_ref()), "auth login");
 }
 
-/// `codex login` in a visible console. Without `--device-auth`, Codex uses
-/// its normal browser-based ChatGPT sign-in flow.
+/// `codex login` in a visible console. The normal browser sign-in can reuse a
+/// signed-in browser session and works in workspaces where device auth is disabled.
 #[cfg(not(target_os = "macos"))]
 fn run_codex_login() {
     crate::shell::run_in_console("codex".as_ref(), "login");
@@ -928,8 +928,8 @@ fn run_login(program: Option<PathBuf>) {
     }
 }
 
-/// The same browser-based Codex sign-in flow, handed to Terminal on macOS so
-/// the person can finish the browser step in a visible window.
+/// The normal Codex browser flow, handed to Terminal on macOS so the person
+/// can reuse an already signed-in browser session.
 #[cfg(target_os = "macos")]
 fn run_codex_login() {
     use std::io::Write;

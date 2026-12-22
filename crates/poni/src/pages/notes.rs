@@ -1,9 +1,10 @@
 //! Notes page, the Meeting notes add-on's: one click records a meeting locally,
 //! Whisper transcribes it locally, and Codex writes the report on this laptop.
 //!
-//! - Before a meeting: a notes icon beside the record button, the recording
-//!   sources (the microphone and the PC's own sound), and the notes saved last.
-//! - Listening: the elapsed time, a bar for each source, and Stop.
+//! - Before a meeting: a neutral notes badge beside the record button, what
+//!   it hears (the microphone and the PC's own sound: a call in Meet, Zoom or
+//!   Teams, with no bot joining it), and the notes saved last with Open.
+//! - Listening: the time, a bar for each source, and Stop.
 //! - After Stop: local transcription, then a structured report.
 //! - The notes: the title, the summary's first lines, how many action
 //!   items, and Open, Copy, the folder and a new meeting.
@@ -24,18 +25,18 @@ use poni_core::notes::{fmt_length, CaptureIssue, Phase, Problem};
 
 /// Every state is this tall, so the island never jumps between them.
 const HEIGHT: f32 = 180.0;
-/// The notes icon's column, and the gap to the right one.
+/// The notes badge's column, and the gap to the right one.
 const LEFT_W: f32 = 150.0;
 const COL_GAP: f32 = 18.0;
-const MARK_SIZE: f32 = 48.0;
-const MARK_Y: f32 = 46.0;
+const BADGE_W: f32 = 84.0;
+const BADGE_Y: f32 = 46.0;
 const BUTTON_R: f32 = 24.0;
 const BUTTON_Y: f32 = 124.0;
 /// The level bars' row spacing.
 const BAR_H: f32 = 6.0;
 const METER_ROW: f32 = 26.0;
-/// A neutral notes accent.
-const ACCENT: Color = palette::ORANGE;
+/// A neutral notes accent, separate from the app's mascot branding.
+const ACCENT: Color = palette::BLUE;
 const REC: Color = palette::RED;
 const MIC_SETTINGS: &str =
     if cfg!(target_os = "macos") { "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" } else { "ms-settings:privacy-microphone" };
@@ -44,7 +45,7 @@ const OWN_SOUND: &str = if cfg!(target_os = "macos") { "the Mac's sound" } else 
 
 pub fn height(_st: &AppState) -> f32 { HEIGHT }
 
-/// The time under the record button moves on each second while recording.
+/// The time under the notes badge moves on each second while recording.
 pub fn next_wake(st: &AppState) -> Option<f64> {
     st.notes.next_second(st.now).map(|b| st.now + b)
 }
@@ -55,8 +56,9 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     let left = Rect::new(area.x, area.y, LEFT_W, area.h);
     let right = Rect::new(area.x + LEFT_W + COL_GAP, area.y, (area.w - LEFT_W - COL_GAP).max(0.0), area.h);
     let phase = st.notes.phase.clone();
-    let at = Point::new(left.center().x, left.y + MARK_Y);
-    ui.c.icon(Icon::Notes, Rect::from_center(at, MARK_SIZE, MARK_SIZE), palette::TEXT_DIM);
+    let badge_at = Point::new(left.center().x, left.y + BADGE_Y);
+    ui.c.fill_rrect(Rect::from_center(badge_at, BADGE_W, BADGE_W), 20.0, ACCENT.with_alpha(0.16));
+    ui.c.icon(Icon::Notes, Rect::from_center(badge_at, 42.0, 42.0), ACCENT);
     draw_button(ui, st, &phase, Point::new(left.center().x, left.y + BUTTON_Y));
     match phase {
         Phase::Idle => draw_idle(ui, st, right),
@@ -68,7 +70,7 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
     }
 }
 
-/// The round button under the notes icon: record (Take notes), Stop while listening,
+/// The round button under the notes badge: record (Take notes), Stop while listening,
 /// faint while the notes are on their way. Its line under it.
 fn draw_button(ui: &mut Ui, st: &mut AppState, phase: &Phase, c: Point) {
     let listening = matches!(phase, Phase::Listening { .. });
@@ -135,14 +137,14 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let r = Rect::new(r.x, r.y + 4.0, r.w.min(420.0), r.h);
     let y = headline(ui, r, "Meeting notes");
     let body = if cfg!(target_os = "macos") {
-        "Record your microphone and your Mac's sound without a bot joining. Whisper transcribes locally; ChatGPT creates an Indonesian report in Documents \u{203a} Meeting Notes."
+        "Record your microphone and your Mac's sound so calls in Meet, Zoom or Teams are heard without a bot. Whisper transcribes locally; ChatGPT writes the Indonesian report to Documents \u{203a} Meeting Notes."
     } else {
-        "Record your microphone and your PC's sound without a bot joining. Whisper transcribes locally; ChatGPT creates an Indonesian report in Documents \u{203a} Meeting Notes."
+        "Record your microphone and your PC's sound so calls in Meet, Zoom or Teams are heard without a bot. Whisper transcribes locally; ChatGPT writes the Indonesian report to Documents \u{203a} Meeting Notes."
     };
     let y = para(ui, Rect::new(r.x, y + 6.0, r.w, 64.0), body, palette::TEXT_DIM);
     let (action, status) = match st.ui.notes_codex_ready {
         Some(true) => (None, "ChatGPT is connected through Codex CLI."),
-        Some(false) => (Some(("Sign in to Codex", NotesCmd::SignInCodex)), "Notes need a Codex CLI sign-in; ChatGPT Desktop sign-in is separate."),
+        Some(false) => (Some(("Sign in to Codex", NotesCmd::SignInCodex)), "Codex uses a browser sign-in; ChatGPT Desktop sign-in is separate."),
         None => (Some(("Check sign-in", NotesCmd::CheckCodex)), "After signing in, check the Codex CLI session here."),
     };
     let action_w = action.map_or(0.0, |(label, _)| ui.pill_width(label, true, true));
@@ -190,7 +192,7 @@ fn draw_idle(ui: &mut Ui, st: &mut AppState, r: Rect) {
 
 fn draw_listening(ui: &mut Ui, st: &mut AppState, r: Rect) {
     let r = Rect::new(r.x, r.y + 4.0, r.w.min(420.0), r.h);
-    let y = headline(ui, r, "Recording");
+    let y = headline(ui, r, "Recording meeting");
     let y = para(ui, Rect::new(r.x, y + 4.0, r.w, 40.0), "The recording stays on this laptop. Stop when the meeting ends.", palette::TEXT_DIM) + 14.0;
     let row = METER_ROW;
     let rows = [
